@@ -1,10 +1,10 @@
 import asyncio
 import copy
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -286,6 +286,62 @@ async def test__repository_flow_should_check_the_repository(hass, entry):
             {"url": "https://example.com/apps", "kind": "casaos"},
         )
     assert result["errors"] == {"base": "cannot_fetch"}
+
+
+async def test__repository_refresh_should_download_again_and_count_the_apps(
+    hass, entry
+):
+    url = "https://example.com/apps"
+    runtime = entry.runtime_data
+    refreshed = []
+
+    async def refresh():
+        refreshed.append(url)
+        runtime.catalog.apps = {
+            f"{repo_id}.{name}": SimpleNamespace(repo_id=repo_id)
+            for name in ("a", "b", "c")
+        }
+
+    repo_id = config_flow.repo_id_for(url)
+    runtime.catalog.async_refresh = refresh
+    hass.config_entries.async_add_subentry(
+        entry,
+        ConfigSubentry(
+            data=MappingProxyType({"url": url, "kind": "casaos", "name": "apps"}),
+            subentry_type="repository",
+            title="apps (1 apps)",
+            unique_id=url,
+        ),
+    )
+    await hass.async_block_till_done()
+    subentry_id = next(iter(entry.subentries))
+    flows = hass.config_entries.subentries
+    result = await flows.async_init(
+        (entry.entry_id, "repository"),
+        context={"source": "reconfigure", "subentry_id": subentry_id},
+    )
+    assert result["step_id"] == "reconfigure"
+
+    result = await flows.async_configure(result["flow_id"], {})
+    assert result["reason"] == "reconfigure_successful"
+    assert refreshed
+    assert entry.subentries[subentry_id].title == "apps (3 apps)"
+
+    async def fail():
+        runtime.catalog.errors[repo_id] = "down"
+
+    runtime.catalog.async_refresh = fail
+    result = await flows.async_init(
+        (entry.entry_id, "repository"),
+        context={"source": "reconfigure", "subentry_id": subentry_id},
+    )
+    result = await flows.async_configure(result["flow_id"], {})
+    assert result["errors"] == {"base": "cannot_fetch"}
+
+
+def test__count_in_title_should_keep_a_renamed_title():
+    assert config_flow.count_in_title("CasaOS (182 apps)", 190) == "CasaOS (190 apps)"
+    assert config_flow.count_in_title("My store", 190) == "My store"
 
 
 async def test__only_removed_app_devices_can_be_deleted(hass, entry):

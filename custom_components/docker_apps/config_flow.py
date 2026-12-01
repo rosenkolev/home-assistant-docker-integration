@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -28,7 +29,7 @@ from homeassistant.helpers.selector import (
 
 from ._docker_client import DockerClient, DockerError
 from ._models import LABEL_WORKING_DIR
-from ._store import KIND_CASAOS, KIND_RUNTIPI, KINDS
+from ._store import KIND_CASAOS, KIND_RUNTIPI, KINDS, repo_id_for
 from .apps import DEFAULT_UNTRACKED
 from .catalog import CatalogError, Repository, async_fetch_repository
 from .const import (
@@ -293,3 +294,39 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
             errors=errors,
             description_placeholders={"error": self._error},
         )
+
+    async def async_step_reconfigure(
+        self, user_input: dict | None = None
+    ) -> SubentryFlowResult:
+        """Download the apps of the repository again, now."""
+        entry = self._get_entry()
+        subentry = self._get_reconfigure_subentry()
+        url = subentry.data[CONF_REPO_URL]
+        errors = {}
+        if user_input is not None:
+            runtime = getattr(entry, "runtime_data", None)
+            if runtime is None:
+                return self.async_abort(reason="not_loaded")
+            await runtime.updates.async_check_now(refresh_catalog=True)
+            repo_id = repo_id_for(url)
+            if error := runtime.catalog.errors.get(repo_id):
+                errors["base"] = "cannot_fetch"
+                self._error = error
+            else:
+                count = sum(1 for a in runtime.catalog.apps.values() if a.repo_id == repo_id)
+                return self.async_update_and_abort(
+                    entry, subentry, title=count_in_title(subentry.title, count)
+                )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={"url": url, "error": self._error},
+        )
+
+
+def count_in_title(title: str, count: int) -> str:
+    """The title with the new number of apps; a title the user renamed keeps its name."""
+    text = f"({count} apps)"
+    new, found = re.subn(r"\(\d+ apps\)$", text, title)
+    return new if found else title
