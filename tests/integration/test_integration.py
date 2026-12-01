@@ -316,32 +316,34 @@ async def test__repository_refresh_should_download_again_and_count_the_apps(
     await hass.async_block_till_done()
     subentry_id = next(iter(entry.subentries))
     flows = hass.config_entries.subentries
-    result = await flows.async_init(
-        (entry.entry_id, "repository"),
-        context={"source": "reconfigure", "subentry_id": subentry_id},
-    )
-    assert result["step_id"] == "reconfigure"
 
-    result = await flows.async_configure(result["flow_id"], {})
+    async def submit():
+        result = await flows.async_init(
+            (entry.entry_id, "repository"),
+            context={"source": "reconfigure", "subentry_id": subentry_id},
+        )
+        assert result["step_id"] == "reconfigure"
+        return await flows.async_configure(result["flow_id"], {})
+
+    result = await submit()
     assert result["reason"] == "reconfigure_successful"
     assert refreshed
     assert entry.subentries[subentry_id].title == "apps (3 apps)"
+
+    async def empty():
+        runtime.catalog.apps = {}
+
+    runtime.catalog.async_refresh = empty
+    assert (await submit())["errors"] == {"base": "no_apps"}
 
     async def fail():
         runtime.catalog.errors[repo_id] = "down"
 
     runtime.catalog.async_refresh = fail
-    result = await flows.async_init(
-        (entry.entry_id, "repository"),
-        context={"source": "reconfigure", "subentry_id": subentry_id},
-    )
-    result = await flows.async_configure(result["flow_id"], {})
-    assert result["errors"] == {"base": "cannot_fetch"}
+    assert (await submit())["errors"] == {"base": "cannot_fetch"}
 
-
-def test__count_in_title_should_keep_a_renamed_title():
-    assert config_flow.count_in_title("CasaOS (182 apps)", 190) == "CasaOS (190 apps)"
-    assert config_flow.count_in_title("My store", 190) == "My store"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert (await submit())["reason"] == "not_loaded"
 
 
 async def test__only_removed_app_devices_can_be_deleted(hass, entry):

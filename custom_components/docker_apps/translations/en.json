@@ -64,7 +64,7 @@
         },
         "reconfigure": {
           "title": "Refresh repository",
-          "description": "Download the apps of {url} again now, to see new apps and versions. The store also refreshes on its own with the update checks."
+          "description": "Download the app store repositories again now, to see new apps and versions in {url} and the others. Repositories that didn't change are skipped. The store also refreshes on its own with the update checks."
         }
       },
       "error": {

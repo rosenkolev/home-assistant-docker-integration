@@ -9,6 +9,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentryFlow,
@@ -298,22 +299,29 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict | None = None
     ) -> SubentryFlowResult:
-        """Download the apps of the repository again, now."""
+        """Download the repositories again, now; repositories that didn't change
+        are skipped, so this stays quick."""
         entry = self._get_entry()
         subentry = self._get_reconfigure_subentry()
         url = subentry.data[CONF_REPO_URL]
         errors = {}
         if user_input is not None:
-            runtime = getattr(entry, "runtime_data", None)
-            if runtime is None:
+            if entry.state is not ConfigEntryState.LOADED:
                 return self.async_abort(reason="not_loaded")
-            await runtime.updates.async_check_now(refresh_catalog=True)
+            runtime = entry.runtime_data
+            await runtime.catalog.async_refresh()
+            # store app updates show up after the check, without holding the form
+            self.hass.async_create_task(runtime.updates.async_check_now())
             repo_id = repo_id_for(url)
+            count = sum(
+                1 for a in runtime.catalog.apps.values() if a.repo_id == repo_id
+            )
             if error := runtime.catalog.errors.get(repo_id):
                 errors["base"] = "cannot_fetch"
                 self._error = error
+            elif not count:
+                errors["base"] = "no_apps"
             else:
-                count = sum(1 for a in runtime.catalog.apps.values() if a.repo_id == repo_id)
                 return self.async_update_and_abort(
                     entry, subentry, title=count_in_title(subentry.title, count)
                 )
@@ -327,6 +335,4 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
 
 def count_in_title(title: str, count: int) -> str:
     """The title with the new number of apps; a title the user renamed keeps its name."""
-    text = f"({count} apps)"
-    new, found = re.subn(r"\(\d+ apps\)$", text, title)
-    return new if found else title
+    return re.sub(r"\(\d+ apps\)$", f"({count} apps)", title)
