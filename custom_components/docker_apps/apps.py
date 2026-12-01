@@ -666,7 +666,10 @@ class AppManager:
 
     async def async_refresh_definitions(self, data: DockerData) -> bool:
         """Read the definitions of apps whose compose files changed; True when any
-        definition changed. Files are only read again when they were modified."""
+        definition changed. Files are only read again when they were modified. A
+        refresh asked for while one runs is skipped: Docker sends events in bursts."""
+        if self._definitions_lock.locked():
+            return False
         async with self._definitions_lock:
             apps = {k: a for k, a in data.apps.items() if a.config_files}
 

@@ -1,7 +1,7 @@
 <!-- cspell:words Coolify Dokploy Komodo Chadburn cronify Nextcloud Collabora Tika Gotenberg Frigate -->
 # Roadmap
 
-Planned features. Nothing here is built yet.
+Planned features. Optional services, dependencies and app entities are built (checked below); scheduled apps and the unchecked items are not yet.
 
 ## Scheduled apps
 
@@ -135,15 +135,16 @@ Using a shared database instead of the app's own:
 
 ### To do
 
-- [ ] Active profiles per app: stored in the settings and written as `COMPOSE_PROFILES` to `.env`. The compose engine starts the services of active profiles.
-- [ ] Install dialog: a list of optional services with on and off switches.
-- [ ] An "Optional services" dialog for installed apps. Saving recreates the app, starts the services that were turned on, and removes the ones that were turned off. Their data stays.
-- [ ] Turning a service off: `profiles: [disabled]` in the override, and `required: false` for services that depend on it.
-- [ ] `x-docker-apps` per service: `description`, `optional` (default `false`), `enabled` (default `true`), `replaces`, `variables`. Refuse `optional: false` with `enabled: false`.
-- [ ] Show every service with its description on install and in the app details; switches only for optional ones.
-- [ ] Shared database: pick a database from another app, set the variables, join its network. Check the version and that it is reachable.
-- [ ] Updates keep the user's choices. A new optional service in an update starts off.
-- [ ] Tests, and documentation in `docs/REFERENCE.md`.
+- [x] The choices are kept as compose profiles in the override (`profiles: [off]` for off, `!reset` for a profile service turned on), not in `COMPOSE_PROFILES`: one place, kept across updates.
+- [x] Install dialog: a list of optional services with on and off switches.
+- [x] An "Optional services" dialog for installed apps. Saving recreates the app, starts the services that were turned on, and removes the ones that were turned off. Their data stays.
+- [x] Turning a service off: `profiles: [off]` in the override; the dialog warns when a required service needs it.
+- [ ] `required: false` in the override for services that depend on one that is off, so `docker compose` on the host accepts it too (Docker Apps already starts them).
+- [x] `x-docker-apps` per service: `description`, `optional` (default `false`), `enabled` (default `true`). Refuse `optional: false` with `enabled: false`.
+- [x] Show every service with its description on install and in the app details; switches only for optional ones.
+- [ ] Shared database (`replaces`, `variables`): pick a database from another app, set the variables, join its network. Check the version and that it is reachable.
+- [x] Updates keep the user's choices. A new optional service in an update starts off.
+- [x] Tests, and documentation in `docs/REFERENCE.md`.
 
 ## Dependencies
 
@@ -191,15 +192,17 @@ services:
 
 ### To do
 
-- [ ] Use the `depends_on` order and waits for the app switch, the start action and scheduled runs.
+- [x] Use the `depends_on` order and waits for the app switch and the panel's start and restart (scheduled runs come with scheduled apps).
 - [ ] After a Docker or host restart, restart services that started before their dependency was healthy.
-- [ ] A message when a dependency is an optional service that is off.
-- [ ] `x-docker-apps.requires`: apps, folders and host ports, with condition, timeout and `start`.
-- [ ] Check and start requirements before an app or job starts; "Waiting for ..." status on the card.
-- [ ] Ask before stopping, updating or removing an app that others require; stop and start dependents around a database update.
-- [ ] Refuse dependency loops.
-- [ ] Requirements editable in Settings, saved to the override.
-- [ ] Tests, and documentation in `docs/REFERENCE.md`.
+- [x] A warning when a service that another one needs is turned off.
+- [x] `x-docker-apps.requires` at the app level: apps and host ports, with condition, timeout and `start`.
+- [ ] Requirements on host folders.
+- [x] Check and start requirements before an app starts, installs, updates or changes; "waiting for ..." on the card.
+- [x] Warn before stopping or removing an app that others require.
+- [ ] Ask before updating an app that others require; stop and start dependents around a database update.
+- [x] Refuse dependency loops.
+- [ ] Requirements editable in Settings (today: in `compose.override.yaml` by hand).
+- [x] Tests, and documentation in `docs/REFERENCE.md`.
 
 ## App entities
 
@@ -282,8 +285,9 @@ Not planned, because what they give exists already or they are hard to keep stab
 
 ### To do
 
-- [ ] `x-docker-apps.mqtt`: fill the broker into `.env` on install; a message when there is no MQTT integration.
-- [ ] `x-docker-apps.http` and `entities`: read and check them; one poll per app with timeout and back-off.
-- [ ] Platforms `sensor`, `binary_sensor`, `button`, `number`, `switch`.
-- [ ] Remove entities whose key is gone.
-- [ ] Tests, and documentation in `docs/REFERENCE.md`.
+- [x] `x-docker-apps.mqtt`: fill the broker into `.env` on install; a message when there is no MQTT integration.
+- [x] `x-docker-apps.http` and `entities`: read and check them; one poll per app with a timeout.
+- [x] Platforms `sensor`, `binary_sensor`, `button`, `number`, `switch`.
+- [x] Remove entities whose key is gone.
+- [x] Tests, and documentation in `docs/REFERENCE.md`.
+- [ ] The broker again in `.env` when the MQTT integration changes it (today: on the next install or update).

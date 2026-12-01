@@ -7,6 +7,7 @@ Details for the [Docker Apps](../README.md) integration.
 1. [Updates](#updates)
 1. [App stores](#app-stores)
 1. [App settings](#app-settings)
+1. [The x-docker-apps block](#the-x-docker-apps-block)
 1. [App launcher card](#app-launcher-card)
 1. [Actions](#actions)
 1. [Events](#events)
@@ -74,6 +75,7 @@ Add a repository in **Settings > Devices & services > Docker Apps > Add app stor
 | - | - |
 | CasaOS | a GitHub repository (`https://github.com/IceWhaleTech/CasaOS-AppStore`), or a `.zip`/`.tar.gz` archive |
 | Runtipi | a GitHub repository (`https://github.com/runtipi/runtipi-appstore`) or an archive |
+| Docker Apps | a repository of plain compose files (`compose.yaml`) with the app info in `x-docker-apps` (see [The x-docker-apps block](#the-x-docker-apps-block)) |
 
 Installed apps are plain compose projects in `<apps folder>/<name>/`:
 
@@ -97,6 +99,101 @@ The app menu in the panel has two dialogs for apps with a `compose.override.yaml
 
 Saving writes only your changes to `compose.override.yaml` and recreates the changed containers. If the new containers can't be created, the file is put back and the app keeps running as before.
 
+* **Optional services:** turn the optional services of an app on or off (see below). A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first.
+
+## The x-docker-apps block
+
+Any compose file can carry an `x-docker-apps` block: an app from any store, or one you write. `docker compose`, CasaOS and Runtipi ignore it. It is read from the merged compose files, so `compose.override.yaml` can add to it or change it (entities and services per key). A part that is wrong is left out with a warning in the log; the rest of the app works.
+
+```yaml
+x-docker-apps:
+  # app info, for the Docker Apps store format (other stores fill only gaps from it)
+  title: Bluetooth Speaker
+  tagline: Turn your server into a Bluetooth speaker
+  description: Phones play to your server like to any Bluetooth speaker.
+  tips: Pair a phone with the "Pair new phone" button.
+  icon: https://example.com/icon.png
+  category: Media
+  version: "1.2"
+  author: Rosen Kolev
+  website: https://github.com/rosenkolev/bluetooth-to-speaker
+  source: https://github.com/rosenkolev/bluetooth-to-speaker
+  main: speaker              # the service with the web UI
+  port: "8780"               # its host port
+  variables:                 # asked on install, written to .env
+    - key: BT_NAME
+      label: Name that phones show
+      default: Speaker
+
+  requires:                  # started or checked before this app starts
+    - app: mosquitto         # an installed app, by name or store id
+      condition: healthy     # started (default) or healthy
+      timeout: 2m            # default 2m
+      start: true            # start it when it is stopped (default)
+    - port: 192.168.0.10:1883  # must answer before the app starts
+
+  mqtt: true                 # the broker of the MQTT integration, see below
+
+  http:                      # for the entities below
+    poll: /api/state         # polled JSON, on the app's web port (or `port:`)
+    interval: 30s            # at least 5s
+    timeout: 10s             # shorter than the interval
+
+  entities:
+    phone:
+      platform: sensor
+      name: Connected phone
+      value: status.phone    # dot path in the polled JSON; list items by number
+    pairing:
+      platform: binary_sensor
+      value: pairing_secs_left
+    pair:
+      platform: button
+      name: Pair new phone
+      icon: mdi:bluetooth-connect
+      press: { path: /api/pair }
+    volume:
+      platform: number
+      value: volume
+      min: 0
+      max: 100
+      step: 1
+      set: { path: /api/volume, body: { volume: "{value}" } }
+    jack:
+      platform: switch
+      value: outputs.0.enabled
+      turn_on: { path: /api/outputs/enable, body: { device: jack, enabled: true } }
+      turn_off: { path: /api/outputs/enable, body: { device: jack, enabled: false } }
+
+services:
+  db:
+    image: postgres:16
+    x-docker-apps:
+      description: Holds the catalog.
+      optional: true         # false (default): always on, no switch
+      enabled: true          # false: off after install, can be turned on
+```
+
+**Store format.** A Docker Apps repository holds one folder per app with a `compose.yaml` whose `x-docker-apps` has a `title`. Compose files use `${APP_DATA_DIR}` for the app's data folder and `${APP_PORT}` for the web port.
+
+**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Optional services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on one that is off still starts in Docker Apps; `docker compose` on the host may refuse it.
+
+**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. The app card shows **waiting for …** meanwhile. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+
+**MQTT.** With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
+
+**Entities.** The platforms take only their own keys:
+
+| Platform | Keys |
+| - | - |
+| `sensor` | `value`, `unit`, `device_class`, `state_class` |
+| `binary_sensor` | `value` (on when not 0, empty, false or off), `device_class` |
+| `button` | `press` |
+| `number` | `value`, `set`, `min`, `max`, `step`, `unit` |
+| `switch` | `value`, `turn_on`, `turn_off` |
+
+All take `name` and `icon`. A command is `{path, method, body}`; the method is POST unless set; `{value}` in the body is the number set. Requests go only to the app's web port, on the address Home Assistant reaches the Docker host at (itself on the host network, else its network's gateway). One poll per app feeds all its entities; a command polls again at once. While the app is stopped, its entities are unavailable. Values are cut to 255 characters; a unit that doesn't fit the device class leaves that entity out. The unique id is made of the app and the key: renaming the key makes a new entity, and an entity whose key goes away is removed. Everyone can use these entities. In read-only mode only sensors and binary sensors are added.
+
 ## App launcher card
 
 ```yaml
@@ -119,6 +216,7 @@ The card shows each app with **Show in app launcher** turned on (in the app menu
 | `docker_apps.update_services` | Update single services, also untracked ones |
 | `docker_apps.set_environment` | Change environment variables of one service (kept in `compose.override.yaml`) |
 | `docker_apps.set_volumes` | Set the folders and volumes of one service; the app's own ones must stay |
+| `docker_apps.set_services` | Turn optional services on or off (`services: {db: false}`) |
 | `docker_apps.skip_update` | Hide the update of untracked services until a newer version comes (skip a whole app with its update entity) |
 | `docker_apps.recreate` | Bring an app up again from its compose files (optionally pull first) |
 | `docker_apps.container_start` / `_stop` / `_restart` | Control one container |

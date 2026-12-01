@@ -15,8 +15,10 @@ from homeassistant.util import dt as dt_util
 from ._compose import ComposeError
 from ._docker_client import DockerError
 from ._models import LABEL_PROJECT, split_image
+from ._definition import parse_definition
 from ._store import StoreApp, service_notes
-from .apps import AppError
+from ._yaml import safe_load
+from .apps import AppError, mqtt_values
 from .catalog import CatalogError
 from .const import DOMAIN
 from .entity import app_identifier, app_web
@@ -249,6 +251,18 @@ async def ws_store_app(
         return
     detail = app.as_dict(with_compose=False)
     detail["services"] = service_notes(app.compose)
+    definition = parse_definition(safe_load(app.compose or ""))
+    data = runtime.docker.data
+    detail["requires"] = [
+        {"app": r.app, "installed": runtime.manager.find_app(r.app, data) is not None}
+        for r in definition.requires
+        if r.app
+    ]
+    detail["mqtt"] = (
+        {"available": bool(mqtt_values(hass, definition.mqtt))}
+        if definition.mqtt
+        else None
+    )
     detail["ports"] = await runtime.manager.async_check_ports(app, runtime.docker.data)
     connection.send_result(msg["id"], detail)
 

@@ -1486,6 +1486,8 @@ class DockerAppsPanel extends HTMLElement {
       `Install ${app.name}`,
       `<div class="md" id="description"></div>
        ${app.tips ? `<h3>Notes</h3><div class="md" id="tips"></div><div class="muted hint">Shown again under About… on the app.</div>` : ""}
+       ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">Requires ${app.requires.map((r) => `${esc(r.app)}${r.installed ? "" : " (not installed: install it first)"}`).join(", ")}. It is started before this app.</div></div>` : ""}
+       ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later."}</div></div>` : ""}
        <h3>Containers</h3>${serviceList(app.services)}
        ${app.services.some((s) => s.optional) ? `<div class="muted hint">Optional services can be turned on or off later under Optional services….</div>` : ""}
        <label>Name (compose project)</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
