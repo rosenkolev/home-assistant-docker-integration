@@ -79,10 +79,10 @@ const markdown = (root, selector, text) => {
   }
 };
 
-// services of a store app, with what the store says about them and their
-// variables, ports and folders
+// services of an app, with what the app says about them and their variables,
+// ports and folders; optional ones get a switch (`on`: installed, else `enabled`)
 const serviceList = (services) =>
-  `<ul class="list">${services
+  `<ul class="list services">${services
     .map((s) => {
       const notes = [
         ["Variable", s.envs],
@@ -91,11 +91,20 @@ const serviceList = (services) =>
       ].flatMap(([kind, items]) =>
         (items || []).map((i) => `<li><span class="muted">${kind}</span> <code>${esc(i.name)}</code>: ${esc(i.description)}</li>`),
       );
-      return `<li><b>${esc(s.name)}</b> <span class="muted mono">${esc(s.image)}</span>
-        ${s.description ? `<div class="muted">${esc(s.description)}</div>` : ""}
+      const on = s.on ?? s.enabled;
+      const name = s.optional
+        ? `<label class="toggle"><input type="checkbox" data-service="${esc(s.name)}" ${on ? "checked" : ""}> <b>${esc(s.name)}</b></label>`
+        : `<b>${esc(s.name)}</b>`;
+      const needed = s.needed_by?.length ? `<div class="muted">Needed by ${s.needed_by.map(esc).join(", ")}</div>` : "";
+      return `<li>${name} <span class="muted mono">${esc(s.image)}</span>
+        ${s.description ? `<div class="muted">${esc(s.description)}</div>` : ""}${needed}
         ${notes.length ? `<ul class="notes">${notes.join("")}</ul>` : ""}</li>`;
     })
     .join("")}</ul>`;
+
+// the switches of serviceList: {service: on}
+const chosenServices = (root) =>
+  Object.fromEntries([...root.querySelectorAll("[data-service]")].map((i) => [i.dataset.service, i.checked]));
 
 const iconButton = (action, name, title, { data = "", disabled = false, small = false } = {}) =>
   `<button class="icon-btn ${small ? "small" : ""}" title="${esc(title)}" aria-label="${esc(title)}" data-action="${action}" ${data} ${disabled ? "disabled" : ""}>${icon(name)}</button>`;
@@ -549,6 +558,7 @@ class DockerAppsPanel extends HTMLElement {
       ["launcher", app.launcher ? "checkbox-marked-outline" : "checkbox-blank-outline", "Show in app launcher"],
       app.configurable ? ["environment", "cog-outline", "Settings & passwords…"] : null,
       app.configurable ? ["volumes", "folder-multiple-outline", "Folders & volumes…"] : null,
+      app.configurable ? ["optional-services", "toggle-switch-outline", "Optional services…"] : null,
       app.compose && app.editable ? ["recreate", "autorenew", "Recreate"] : null,
       app.history?.length && app.editable ? ["rollback", "history", "Roll back…"] : null,
       app.managed && !app.store ? ["settings", "tune-variant", "Update settings…"] : null,
@@ -869,6 +879,9 @@ class DockerAppsPanel extends HTMLElement {
         case "about":
           await this._about(appInfo);
           break;
+        case "optional-services":
+          await this._optionalServices(appInfo);
+          break;
         case "environment":
           await this._environment(appInfo);
           break;
@@ -1123,6 +1136,50 @@ class DockerAppsPanel extends HTMLElement {
     );
     markdown(dialog, "#tips", about.tips);
     markdown(dialog, "#description", about.description || about.tagline);
+  }
+
+  async _optionalServices(app) {
+    const services = await this._ws("app/services", { app: app.key });
+    const optional = services.some((s) => s.optional);
+    const dialog = this._dialog(
+      `Optional services · ${app.name}`,
+      `${serviceList(services)}
+       <div class="muted hint">${optional
+         ? "A service turned off is removed; its data stays for when it is turned on again. The choice is kept in compose.override.yaml."
+         : "This app has no optional services. An app marks them with <code>x-docker-apps: {optional: true}</code> or a compose profile."}</div>`,
+      optional ? footer("Save") : `<button class="btn primary" data-r="close">Close</button>`,
+    );
+    this._dialogAction = async (r, button) => {
+      if (r !== "yes") return;
+      const chosen = chosenServices(dialog);
+      const changed = Object.fromEntries(Object.entries(chosen).filter(([name, on]) => services.find((s) => s.name === name).on !== on));
+      if (!Object.keys(changed).length) {
+        dialog.close();
+        return;
+      }
+      const needed = services.filter((s) => changed[s.name] === false && s.needed_by.length);
+      if (needed.length && !(await this._confirmInline(dialog, `${needed.map((s) => `${esc(s.name)} is needed by ${s.needed_by.map(esc).join(", ")}`).join("; ")}. Turn it off anyway?`))) return;
+      const saved = await this._save(dialog, button, "Saving…", () => this._call("set_services", { app: app.key, services: changed }));
+      if (saved) this._toast(`${app.name} services saved`);
+      this._load();
+    };
+  }
+
+  // a question in the open dialog; resolves true on Yes
+  _confirmInline(dialog, text) {
+    const box = document.createElement("div");
+    box.className = "banner error";
+    box.innerHTML = `${icon("alert-circle-outline")}<div class="grow text">${text}</div>
+      <button class="btn" data-confirm="no">No</button><button class="btn primary danger" data-confirm="yes">Yes</button>`;
+    dialog.querySelector(".body").append(box);
+    return new Promise((resolve) => {
+      box.onclick = (ev) => {
+        const answer = ev.target.closest("[data-confirm]")?.dataset.confirm;
+        if (!answer) return;
+        box.remove();
+        resolve(answer === "yes");
+      };
+    });
   }
 
   async _environment(app) {
@@ -1416,6 +1473,7 @@ class DockerAppsPanel extends HTMLElement {
       `<div class="md" id="description"></div>
        ${app.tips ? `<h3>Notes</h3><div class="md" id="tips"></div><div class="muted hint">Shown again under About… on the app.</div>` : ""}
        <h3>Containers</h3>${serviceList(app.services)}
+       ${app.services.some((s) => s.optional) ? `<div class="muted hint">Optional services can be turned on or off later under Optional services….</div>` : ""}
        <label>Name (compose project)</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
        ${app.web_port ? `<label>Web port</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
        <div id="ports"></div>
@@ -1537,7 +1595,7 @@ class DockerAppsPanel extends HTMLElement {
       });
       const name = dialog.querySelector("#app-name").value;
       const installed = await this._save(dialog, button, "Installing…", () =>
-        this._call("install", { store_app: storeId, name, values, use_existing_data: useExisting && Boolean(lastPorts?.existing_data), allow_host_access: allowAccess && Boolean(lastPorts?.access?.length), allowed_access: lastPorts?.access || [] }, true),
+        this._call("install", { store_app: storeId, name, values, services: chosenServices(dialog), use_existing_data: useExisting && Boolean(lastPorts?.existing_data), allow_host_access: allowAccess && Boolean(lastPorts?.access?.length), allowed_access: lastPorts?.access || [] }, true),
       );
       if (installed) {
         this._toast(`${app.name} installed`);

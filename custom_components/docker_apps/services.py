@@ -252,6 +252,16 @@ def async_register_services(hass: HomeAssistant) -> None:
         )
         await runtime.docker.async_refresh()
 
+    async def set_services(call: ServiceCall) -> None:
+        runtime = writable_runtime()
+        app = get_app(runtime, call.data[ATTR_APP])
+        await _call(
+            runtime.manager.async_set_services(
+                app, call.data["services"], runtime.docker.data
+            )
+        )
+        await runtime.docker.async_refresh()
+
     async def check_updates(call: ServiceCall) -> None:
         _, runtime = get_runtime(hass)
         await runtime.updates.async_check_now(refresh_catalog=call.data["repositories"])
@@ -276,6 +286,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                     use_existing_data=call.data["use_existing_data"],
                     allow_host_access=call.data["allow_host_access"],
                     allowed_access=call.data.get("allowed_access"),
+                    services=call.data.get("services"),
                 )
             )
         except HomeAssistantError as err:
@@ -395,6 +406,13 @@ def async_register_services(hass: HomeAssistant) -> None:
                 ],
             },
         ),
+        "set_services": (
+            set_services,
+            {
+                vol.Required(ATTR_APP): cv.string,
+                vol.Required("services"): {cv.string: cv.boolean},
+            },
+        ),
         "prune": (prune, {vol.Required("kind"): vol.In(list(PRUNE))}),
         "check_updates": (
             check_updates,
@@ -409,6 +427,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("use_existing_data", default=False): cv.boolean,
                 vol.Optional("allow_host_access", default=False): cv.boolean,
                 vol.Optional("allowed_access"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("services"): {cv.string: cv.boolean},
             },
         ),
         "uninstall": (

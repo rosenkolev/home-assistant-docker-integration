@@ -283,8 +283,8 @@ class ComposeModel:
     secrets: dict[str, dict] = field(default_factory=dict)
     configs: dict[str, dict] = field(default_factory=dict)
     # services with a profile: not started here, and their containers (started with
-    # `--profile`) are no orphans
-    inactive: set[str] = field(default_factory=set)
+    # `--profile`) are no orphans; name: spec
+    inactive: dict[str, dict] = field(default_factory=dict)
     # x-docker-apps of the merged compose files (override included)
     definition: AppDefinition = field(default_factory=AppDefinition)
 
@@ -331,11 +331,11 @@ def load_model(
     definition = parse_definition(data)
     project = data.get("name") or project
     services = {}
-    inactive = set()
+    inactive = {}
     for name, service in (data.get("services") or {}).items():
         service = dict(service or {})
         if service.get("profiles"):
-            inactive.add(name)  # profiles are opt-in and none is active
+            inactive[name] = service  # profiles are opt-in and none is active
             continue
         if not service.get("image"):
             raise ComposeError(

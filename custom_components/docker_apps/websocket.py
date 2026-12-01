@@ -31,6 +31,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_store_app,
         ws_store_ports,
         ws_app_about,
+        ws_app_services,
         ws_app_environment,
         ws_app_volumes,
         ws_resources,
@@ -316,7 +317,31 @@ def repository_page(url: str) -> str | None:
     """Web page of a store repository; a GitHub archive link goes to the project."""
     if not url.startswith(("https://", "http://")):
         return None
-    return re.sub(r"^(https://github\.com/[^/]+/[^/]+)/(archive|releases)/.*$", r"\1", url)
+    return re.sub(
+        r"^(https://github\.com/[^/]+/[^/]+)/(archive|releases)/.*$", r"\1", url
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/services", vol.Required("app"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_app_services(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Services of an app, for the optional services dialog."""
+    _, runtime = get_runtime(hass)
+    app = runtime.docker.data.apps.get(msg["app"])
+    if app is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
+        return
+    try:
+        services = await runtime.manager.async_services(app)
+    except (AppError, ComposeError, OSError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
+        return
+    connection.send_result(msg["id"], services)
 
 
 @websocket_api.websocket_command(

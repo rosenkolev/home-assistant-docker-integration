@@ -28,7 +28,9 @@ from ._compose import (
     ComposeDumper,
     ComposeError,
     ComposeModel,
+    Reset,
     as_mapping,
+    depends_on,
     interpolate,
     load_model,
     load_yaml,
@@ -38,6 +40,7 @@ from ._compose import (
     untag,
 )
 from ._compose_file import parse_services, update_service_tag
+from ._definition import KEY as DEFINITION_KEY, AppDefinition, parse_definition
 from ._docker_client import DockerClient, DockerError, health_from_status
 from ._models import (
     LABEL_HELPER,
@@ -128,6 +131,44 @@ COMPOSE_FILES = (
 
 class AppError(Exception):
     """An app operation failed."""
+
+
+# a profile nobody turns on: a service turned off by the user
+OFF_PROFILE = "off"
+
+
+def choose_service(override: dict, name: str, on: bool, profiled: bool) -> None:
+    """Keep the user's choice for an optional service in compose.override.yaml, as
+    compose profiles so `docker compose` on the host runs the same services. A
+    service that is off by its own profile stays optional once it is on."""
+    services = override["services"] = override.get("services") or {}
+    spec = services[name] = services.get(name) or {}
+    if not on:
+        spec["profiles"] = [OFF_PROFILE]
+    elif profiled:
+        spec["profiles"] = Reset()
+        own = spec[DEFINITION_KEY] = spec.get(DEFINITION_KEY) or {}
+        own["optional"] = True
+    else:
+        spec.pop("profiles", None)
+
+
+def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
+    """Only optional services can be turned off."""
+    for name, on in wanted.items():
+        if name not in services:
+            raise AppError(f"service {name} not found")
+        if not on and not services[name]["optional"]:
+            raise AppError(f"{name} is required and can't be turned off")
+
+
+def default_choices(definition: AppDefinition) -> dict[str, bool]:
+    """Optional services and whether each is on after an install."""
+    return {
+        name: service.enabled
+        for name, service in definition.services.items()
+        if service.optional
+    }
 
 
 class ExistingDataError(AppError):
@@ -1581,21 +1622,41 @@ class AppManager:
         The override keeps changes across package updates. Its comments are not
         kept, except the header.
         """
+
+        def edit(override: dict) -> None:
+            services = override["services"] = override.get("services") or {}
+            spec = services[service] = services.get(service) or {}
+            change(spec, override)
+
+        def check(model: ComposeModel) -> None:
+            if service not in model.services:
+                raise AppError(f"service {service} not found in {app.key}")
+
+        await self._async_change_override(app, edit, data, check)
+
+    async def _async_change_override(
+        self,
+        app: AppInfo,
+        edit: Callable[[dict], None],
+        data: DockerData,
+        check: Callable[[ComposeModel], None] | None = None,
+    ) -> None:
+        """Edit compose.override.yaml and bring the app up with it; put the file
+        back when that fails. Containers of services that are off afterwards are
+        removed (their data stays)."""
         path = self.override_path(app)
         if path is None:
             raise AppError(f"{app.key} has no {OVERRIDE_FILE} to keep changes in")
         async with self._operation(app.key, "update"):
             original = await self._read(path)
             override = load_yaml(original or "") or {}
-            services = override["services"] = override.get("services") or {}
-            spec = services[service] = services.get(service) or {}
-            change(spec, override)
+            edit(override)
             content = OVERRIDE_HEADER + yaml.dump(
                 override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
             )
             model = await self.async_load_model(app, overrides={path: content})
-            if service not in model.services:
-                raise AppError(f"service {service} not found in {app.key}")
+            if check:
+                check(model)
             await self._write(path, content)
             try:
                 await self._async_apply(app.key, model, data, pull=False)
@@ -1613,6 +1674,101 @@ class AppManager:
                 except (ComposeError, DockerError, AppError, OSError) as err:
                     _LOGGER.error("%s can't be put back as it was: %s", app.key, err)
                 raise
+            await self._async_remove_off(model)
+
+    async def _async_remove_off(self, model: ComposeModel) -> None:
+        """Remove the containers of services turned off; their volumes stay."""
+        for raw in await self.engine.project_containers(model.project):
+            if (raw.get("Labels") or {}).get(LABEL_SERVICE) in model.inactive:
+                await self.engine.async_remove(raw["Id"])
+
+    # --- optional services ---
+
+    async def _async_store_choices(
+        self,
+        path: str,
+        definition: AppDefinition,
+        wanted: dict[str, bool] | None,
+        is_update: bool,
+    ) -> None:
+        """Optional services on install: the user's choice, else the app's default.
+        An update keeps the choices; an optional service new in it starts off when
+        that is its default."""
+        override = load_yaml(await self._read(path) or "") or {}
+        chosen = {
+            name
+            for name, spec in (override.get("services") or {}).items()
+            if "profiles" in (spec or {})
+        }
+        services = definition.services
+        if is_update:
+            plan = {
+                name: False
+                for name, on in default_choices(definition).items()
+                if not on and not services[name].profiles and name not in chosen
+            }
+        else:
+            plan = {
+                name: on
+                for name, on in {
+                    **default_choices(definition),
+                    **(wanted or {}),
+                }.items()
+                # on and without a profile: nothing to write
+                if not on or services[name].profiles
+            }
+        if not plan:
+            return
+        for name, on in plan.items():
+            choose_service(override, name, on, services[name].profiles)
+        await self._write(
+            path,
+            OVERRIDE_HEADER
+            + yaml.dump(
+                override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
+            ),
+        )
+
+    async def async_services(self, app: AppInfo) -> list[dict]:
+        """Each service: what the app says about it, whether it can be turned off,
+        whether it is on, and which services that are always on need it."""
+        model = await self.async_load_model(app)
+        services = model.definition.services
+        specs = {**model.services, **model.inactive}
+        return [
+            {
+                "name": name,
+                "image": spec.get("image"),
+                "description": services[name].description,
+                "optional": services[name].optional,
+                "on": name in model.services,
+                "needed_by": sorted(
+                    other
+                    for other, other_spec in model.services.items()
+                    if name in depends_on(other_spec) and not services[other].optional
+                ),
+            }
+            for name, spec in specs.items()
+            if name in services
+        ]
+
+    async def async_set_services(
+        self, app: AppInfo, wanted: dict[str, bool], data: DockerData
+    ) -> None:
+        """Turn optional services on or off; kept in compose.override.yaml. A
+        service turned off is removed, its data stays for when it is on again."""
+        path = self.override_path(app)
+        base = await self.async_load_model(
+            replace(app, config_files=[f for f in app.config_files if f != path])
+        )
+        current = {s["name"]: s for s in await self.async_services(app)}
+        check_choices(current, wanted)
+
+        def edit(override: dict) -> None:
+            for name, on in wanted.items():
+                choose_service(override, name, on, name in base.inactive)
+
+        await self._async_change_override(app, edit, data)
 
     # --- store ---
 
@@ -1640,6 +1796,7 @@ class AppManager:
         use_existing_data: bool = False,
         allow_host_access: bool = False,
         allowed_access: list[str] | None = None,
+        services: dict[str, bool] | None = None,
     ) -> str:
         """Install a store app, or install the new package of an installed one.
 
@@ -1731,6 +1888,11 @@ class AppManager:
             compose, env, access, wanted = await self.hass.async_add_executor_job(
                 prepare
             )
+            definition = parse_definition(safe_load(compose))
+            check_choices(
+                {n: {"optional": s.optional} for n, s in definition.services.items()},
+                services or {},
+            )
             if is_update:
                 allowed = await self._async_allowed_access(app_key)
                 new_access = [a for a in access if a not in allowed]
@@ -1775,6 +1937,9 @@ class AppManager:
                     await self._write(
                         override_path, f"{OVERRIDE_HEADER}services: {{}}\n"
                     )
+                await self._async_store_choices(
+                    override_path, definition, services, is_update
+                )
                 model = await self.async_load_model(app)
                 await self._async_make_data_folders(model, app_key)
                 await self._async_apply(

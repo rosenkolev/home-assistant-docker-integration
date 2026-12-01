@@ -506,7 +506,7 @@ async def test__engine_up_should_keep_containers_of_profile_services():
     docker = FakeDocker()
     engine = ComposeEngine(docker)
     m = model()
-    assert m.inactive == {"debug"}
+    assert set(m.inactive) == {"debug"}
     # as `docker compose --profile debug up -d` leaves it
     started = model()
     started.services["debug"] = {"image": "busybox"}

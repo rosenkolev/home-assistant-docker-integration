@@ -347,6 +347,20 @@
         }
       }
     },
+    "set_services": {
+      "name": "Turn optional services on or off",
+      "description": "Turn optional services of an app on or off. The choice is kept in compose.override.yaml; a service turned off is removed, its data stays.",
+      "fields": {
+        "app": {
+          "name": "App",
+          "description": "App (compose project) name."
+        },
+        "services": {
+          "name": "Services",
+          "description": "Service names with true (on) or false (off), for example db: false."
+        }
+      }
+    },
     "prune": {
       "name": "Prune",
       "description": "Remove unused Docker resources.",
@@ -394,6 +408,10 @@
         "allowed_access": {
           "name": "Access shown",
           "description": "The access the app was shown with. When the app asks for more (the app store changed in the meantime), it is refused."
+        },
+        "services": {
+          "name": "Optional services",
+          "description": "Optional services to turn on (true) or off (false). Others get the app's default."
         }
       }
     },

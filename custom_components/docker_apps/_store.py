@@ -26,7 +26,7 @@ import logging
 
 import yaml
 
-from ._definition import KEY as DEFINITION_KEY
+from ._definition import KEY as DEFINITION_KEY, parse_definition
 from ._models import split_image
 from ._yaml import safe_load
 
@@ -360,10 +360,11 @@ def service_notes(compose: str | None) -> list[dict]:
     services = data.get("services") if isinstance(data, dict) else None
     if not isinstance(services, dict):
         return []
+    definition = parse_definition(data).services
     result = []
     for name, spec in services.items():
         spec = spec if isinstance(spec, dict) else {}
-        own = spec.get("x-docker-apps")
+        own = definition[str(name)]
         casaos = spec.get("x-casaos")
         casaos = casaos if isinstance(casaos, dict) else {}
         notes = {}
@@ -380,9 +381,9 @@ def service_notes(compose: str | None) -> list[dict]:
             {
                 "name": str(name),
                 "image": _text(spec.get("image")),
-                "description": _localized(own.get("description"))
-                if isinstance(own, dict)
-                else "",
+                "description": own.description,
+                "optional": own.optional,
+                "enabled": own.enabled,
                 **notes,
             }
         )

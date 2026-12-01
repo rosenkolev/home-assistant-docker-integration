@@ -137,6 +137,16 @@ set_volumes:
       required: true
       selector:
         object:
+set_services:
+  fields:
+    app:
+      required: true
+      selector:
+        text:
+    services:
+      required: true
+      selector:
+        object:
 prune:
   fields:
     kind:
@@ -180,6 +190,9 @@ install:
       selector:
         text:
           multiple: true
+    services:
+      selector:
+        object:
 uninstall:
   fields:
     app:
