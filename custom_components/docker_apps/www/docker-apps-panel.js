@@ -1688,16 +1688,25 @@ class DockerAppsPanel extends HTMLElement {
         rows[service].splice(Number(button.dataset.index), 1);
         render();
       }
-      if (r === "add") addTyped();
+      if (r === "add" && addTyped()) dialog.querySelector(".unadded")?.remove();
       if (r !== "save") return;
-      // a folder filled in but not added is not saved: the user decides
+      // a folder filled in but not added is not saved: the first Save warns, the
+      // next one saves without it
       const typed = $("#source").value.trim() || $("#target").value.trim();
-      if (typed) {
-        const question = t("{folder} is filled in but not added. Save without it?", { folder: `<code>${esc(typed)}</code>` });
-        if (!(await this._confirmInline(dialog, question))) return;
-        $("#source").value = "";
-        $("#target").value = "";
+      const warning = dialog.querySelector(".unadded");
+      if (typed && !warning) {
+        const box = document.createElement("div");
+        box.className = "banner hold unadded";
+        box.setAttribute("role", "alert");
+        box.innerHTML = `${icon("alert-outline")}<div class="grow text">${t(
+          "{folder} is filled in but not added. Click Add, or Save again to save without it.",
+          { folder: `<code>${esc(typed)}</code>` },
+        )}</div>`;
+        dialog.querySelector(".body").append(box);
+        box.scrollIntoView({ block: "nearest" });
+        return;
       }
+      warning?.remove();
       const before = JSON.parse(original);
       const changed = names.filter((name) => JSON.stringify(rows[name]) !== JSON.stringify(before[name]));
       if (!changed.length) {

@@ -101,6 +101,8 @@ _COMMAND = vol.Schema(
     }
 )
 _COMMON = {vol.Optional("name"): _TEXT, vol.Optional("icon"): _TEXT}
+# entities that change something: `admin: true` lets only administrators use them
+_CONTROL = {**_COMMON, vol.Optional("admin", default=False): bool}
 _VALUE = vol.All(vol.Coerce(str), vol.Length(min=1, max=200))
 _ENTITY_SCHEMAS = {
     "sensor": vol.Schema(
@@ -123,7 +125,7 @@ _ENTITY_SCHEMAS = {
     ),
     "button": vol.Schema(
         {
-            **_COMMON,
+            **_CONTROL,
             vol.Required("platform"): "button",
             vol.Required("press"): _COMMAND,
         }
@@ -131,7 +133,7 @@ _ENTITY_SCHEMAS = {
     "number": vol.All(
         vol.Schema(
             {
-                **_COMMON,
+                **_CONTROL,
                 vol.Required("platform"): "number",
                 vol.Required("value"): _VALUE,
                 vol.Required("set"): _COMMAND,
@@ -147,7 +149,7 @@ _ENTITY_SCHEMAS = {
     ),
     "switch": vol.Schema(
         {
-            **_COMMON,
+            **_CONTROL,
             vol.Required("platform"): "switch",
             vol.Required("value"): _VALUE,
             vol.Required("turn_on"): _COMMAND,
@@ -234,6 +236,7 @@ class EntityDefinition:
     min: float = 0
     max: float = 100
     step: float = 1
+    admin: bool = False  # only administrators may use it
 
 
 @dataclass

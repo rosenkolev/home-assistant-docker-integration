@@ -152,6 +152,10 @@ x-docker-apps:
       name: Pair new phone
       icon: mdi:bluetooth-connect
       press: { path: /api/pair }
+    reset:
+      platform: button
+      admin: true            # only administrators may press it
+      press: { path: /api/reset }
     volume:
       platform: number
       value: volume
@@ -188,11 +192,11 @@ services:
 | - | - |
 | `sensor` | `value`, `unit`, `device_class`, `state_class` |
 | `binary_sensor` | `value` (on when not 0, empty, false or off), `device_class` |
-| `button` | `press` |
-| `number` | `value`, `set`, `min`, `max`, `step`, `unit` |
-| `switch` | `value`, `turn_on`, `turn_off` |
+| `button` | `press`, `admin` |
+| `number` | `value`, `set`, `min`, `max`, `step`, `unit`, `admin` |
+| `switch` | `value`, `turn_on`, `turn_off`, `admin` |
 
-All take `name` and `icon`. A command is `{path, port, method, body}`; the method is POST unless set; `{value}` in the body is the number set. Quote the keys `on`, `off`, `yes` and `no` in a body (`{"on": true}`): YAML reads them as true and false, and such a command is refused. Requests go to the address Home Assistant reaches the Docker host at (itself on the host network, else its network's gateway), on the command's `port`, else `http.port`, else the app's web port. A store app may call the ports its containers publish; any other port it names (an app on the host network, a second API port) is listed with its host access on install and only used once the user allows it. Apps you wrote yourself may call any port. One poll per app feeds all its entities; a command polls again at once. While the app is stopped, its entities are unavailable. Values are cut to 255 characters; a unit that doesn't fit the device class leaves that entity out. The unique id is made of the app and the key: renaming the key makes a new entity, and an entity whose key goes away is removed. Everyone can use these entities. In read-only mode only sensors and binary sensors are added.
+All take `name` and `icon`. A command is `{path, port, method, body}`; the method is POST unless set; `{value}` in the body is the number set. Quote the keys `on`, `off`, `yes` and `no` in a body (`{"on": true}`): YAML reads them as true and false, and such a command is refused. Requests go to the address Home Assistant reaches the Docker host at (itself on the host network, else its network's gateway), on the command's `port`, else `http.port`, else the app's web port. A store app may call the ports its containers publish; any other port it names (an app on the host network, a second API port) is listed with its host access on install and only used once the user allows it. Apps you wrote yourself may call any port. One poll per app feeds all its entities; a command polls again at once. While the app is stopped, its entities are unavailable. Values are cut to 255 characters; a unit that doesn't fit the device class leaves that entity out. The unique id is made of the app and the key: renaming the key makes a new entity, and an entity whose key goes away is removed. Everyone can use these entities, except a `button`, `number` or `switch` with `admin: true`: only administrators (and automations and scripts) can use it. To make an entity of a store app admin-only, set `admin: true` for its key under `x-docker-apps.entities` in `compose.override.yaml`. In read-only mode only sensors and binary sensors are added.
 
 ## App launcher card
 

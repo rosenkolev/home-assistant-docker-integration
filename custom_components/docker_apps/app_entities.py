@@ -32,7 +32,7 @@ from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity import Entity
@@ -421,6 +421,17 @@ class DeclaredEntity(Entity):
     def available(self) -> bool:
         return self.http.running()
 
+    async def _async_command(self, command: Command, value: Any = None) -> None:
+        """Send the command; an entity marked `admin: true` only for
+        administrators. Calls with no user (automations, scripts) are allowed,
+        as only administrators make them."""
+        context = self._context
+        if self.entity_def.admin and context is not None and context.user_id:
+            user = await self.hass.auth.async_get_user(context.user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=context)
+        await self.http.async_command(command, value)
+
     def _value(self) -> Any:
         coordinator = self.http.coordinator
         if coordinator is None or coordinator.data is None:
@@ -482,7 +493,7 @@ class DeclaredBinarySensor(PolledEntity, BinarySensorEntity):
 
 class DeclaredButton(DeclaredEntity, ButtonEntity):
     async def async_press(self) -> None:
-        await self.http.async_command(self.entity_def.press)
+        await self._async_command(self.entity_def.press)
 
 
 class DeclaredNumber(PolledEntity, NumberEntity):
@@ -505,7 +516,7 @@ class DeclaredNumber(PolledEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         # whole steps are sent as whole numbers: 40, not 40.0
         number = int(value) if float(self.entity_def.step).is_integer() else value
-        await self.http.async_command(self.entity_def.set, number)
+        await self._async_command(self.entity_def.set, number)
 
 
 class DeclaredSwitch(PolledEntity, SwitchEntity):
@@ -514,10 +525,10 @@ class DeclaredSwitch(PolledEntity, SwitchEntity):
         return is_on(self._value())
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.http.async_command(self.entity_def.turn_on)
+        await self._async_command(self.entity_def.turn_on)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.http.async_command(self.entity_def.turn_off)
+        await self._async_command(self.entity_def.turn_off)
 
 
 ENTITY_CLASSES: dict[Platform, type[DeclaredEntity]] = {
