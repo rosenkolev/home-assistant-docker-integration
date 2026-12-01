@@ -20,6 +20,7 @@ from custom_components.docker_apps._store import (
     format_env,
     parse_archive,
     parse_casaos_compose,
+    parse_docker_apps_compose,
     parse_runtipi,
     published_ports,
     render_app,
@@ -136,6 +137,71 @@ def test__parse_casaos_compose_reads_tips_in_lowercase_locales():
     assert app.tips == "Log in as admin"
     assert app.description == "Media server"
     assert app.author == "Jellyfin"
+
+
+DOCKER_APPS = """
+name: speaker
+x-docker-apps:
+  title: Bluetooth Speaker
+  tagline: Phones play to your server
+  version: "1.2"
+  main: speaker
+  port: "8780"
+  icon: https://example.com/icon.png
+  variables:
+    - key: BT_NAME
+      label: Name phones show
+      default: Speaker
+    - key: "bad name"
+services:
+  speaker:
+    image: ghcr.io/x/speaker:1.2
+    ports: ["8780:8780"]
+    volumes: ["${APP_DATA_DIR}/data:/data"]
+"""
+
+
+def test__docker_apps_parser_reads_the_app_info():
+    app = parse_docker_apps_compose(DOCKER_APPS, "repo")
+    assert (app.id, app.name, app.version, app.kind) == (
+        "repo.speaker",
+        "Bluetooth Speaker",
+        "1.2",
+        "docker_apps",
+    )
+    assert (app.web_port, app.web_target) == (8780, 8780)
+    assert [v.key for v in app.variables] == ["BT_NAME"]
+    compose, env = render_app(app, "music", "/data/music", "/data", {}, {})
+    data = yaml.safe_load(compose)
+    assert data["name"] == "music"
+    # the definition stays in the installed compose file
+    assert data["x-docker-apps"]["title"] == "Bluetooth Speaker"
+    assert env["APP_DATA_DIR"] == "/data/music"
+    assert env["BT_NAME"] == "Speaker"
+    # without a title it is no Docker Apps app
+    assert parse_docker_apps_compose("services: {a: {image: a}}", "repo") is None
+
+
+def test__store_info_fills_gaps_from_x_docker_apps():
+    data = yaml.safe_load(CASAOS)
+    data["x-docker-apps"] = {"tips": "Pair from the web UI", "tagline": "ignored"}
+    app = parse_casaos_compose(yaml.safe_dump(data), "repo")
+    assert app.tips == "Pair from the web UI"
+    assert app.tagline == "The personal Media System"  # the store's own wins
+
+
+def test__parse_archive_uses_the_parser_of_the_kind():
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+        for path, text in (
+            ("store-main/Apps/speaker/compose.yaml", DOCKER_APPS),
+            ("store-main/Apps/speaker/README.md", "not read"),
+        ):
+            info = tarfile.TarInfo(path)
+            info.size = len(text.encode())
+            archive.addfile(info, io.BytesIO(text.encode()))
+    apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
+    assert [a.name for a in apps] == ["Bluetooth Speaker"]
 
 
 def test__service_notes_lists_descriptions_of_variables_ports_and_folders():

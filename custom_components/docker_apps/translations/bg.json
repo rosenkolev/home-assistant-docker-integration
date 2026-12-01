@@ -83,7 +83,8 @@
     "repository_kind": {
       "options": {
         "casaos": "CasaOS",
-        "runtipi": "Runtipi"
+        "runtipi": "Runtipi",
+        "docker_apps": "Docker Apps (compose файлове с x-docker-apps)"
       }
     },
     "prune_kind": {

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from ._definition import AppDefinition, parse_definition
 from ._docker_client import DockerClient, DockerError
 from ._models import (
     LABEL_CONFIG_FILES,
@@ -284,6 +285,8 @@ class ComposeModel:
     # services with a profile: not started here, and their containers (started with
     # `--profile`) are no orphans
     inactive: set[str] = field(default_factory=set)
+    # x-docker-apps of the merged compose files (override included)
+    definition: AppDefinition = field(default_factory=AppDefinition)
 
     def resolve(self, path: str) -> str:
         """Resolve a host path relative to the project folder."""
@@ -325,6 +328,7 @@ def load_model(
     }
 
     data = interpolate(data, env)
+    definition = parse_definition(data)
     project = data.get("name") or project
     services = {}
     inactive = set()
@@ -350,6 +354,7 @@ def load_model(
         secrets={k: v or {} for k, v in (data.get("secrets") or {}).items()},
         configs={k: v or {} for k, v in (data.get("configs") or {}).items()},
         inactive=inactive,
+        definition=definition,
     )
 
     if read_file is not None:

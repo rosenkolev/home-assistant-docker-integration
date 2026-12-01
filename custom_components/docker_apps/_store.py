@@ -26,13 +26,15 @@ import logging
 
 import yaml
 
+from ._definition import KEY as DEFINITION_KEY
 from ._models import split_image
 from ._yaml import safe_load
 
 _LOGGER = logging.getLogger(__name__)
 KIND_CASAOS = "casaos"
 KIND_RUNTIPI = "runtipi"
-KINDS = (KIND_CASAOS, KIND_RUNTIPI)
+KIND_DOCKER_APPS = "docker_apps"
+KINDS = (KIND_CASAOS, KIND_RUNTIPI, KIND_DOCKER_APPS)
 
 ARCH_ALIASES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm", "armhf": "arm"}
 _GITHUB = re.compile(r"^https://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?$")
@@ -288,7 +290,7 @@ def parse_casaos_compose(text: str, repo_id: str) -> StoreApp | None:
     web_port, web_target, web_scheme = web_endpoint(
         main, port, _text(meta.get("scheme")).lower()
     )
-    return StoreApp(
+    app = StoreApp(
         id=f"{repo_id}.{app_id}",
         repo_id=repo_id,
         app_id=app_id,
@@ -316,6 +318,7 @@ def parse_casaos_compose(text: str, repo_id: str) -> StoreApp | None:
         web_scheme=web_scheme,
         compose=text,
     )
+    return fill_info(app, data)
 
 
 def render_casaos(
@@ -441,7 +444,8 @@ def parse_runtipi(
         and _ENV_NAME.fullmatch(field_["env_variable"])
     ]
 
-    services = (safe_load(compose) or {}).get("services") or {}
+    loaded = safe_load(compose) or {}
+    services = loaded.get("services") or {}
     main = next(
         (
             s
@@ -451,7 +455,7 @@ def parse_runtipi(
         {},
     )
     web_port, web_target, web_scheme = web_endpoint(main, "${APP_PORT}")
-    return StoreApp(
+    app = StoreApp(
         id=f"{repo_id}.{app_id}",
         repo_id=repo_id,
         app_id=app_id,
@@ -473,6 +477,7 @@ def parse_runtipi(
         variables=variables,
         compose=compose,
     )
+    return fill_info(app, loaded)
 
 
 def _publish_main_port(compose: str) -> str:
@@ -621,6 +626,243 @@ def render_runtipi(app: StoreApp, project: str) -> dict:
     return data
 
 
+# --- Docker Apps ---
+
+
+def _info(data: dict) -> dict:
+    info = data.get(DEFINITION_KEY) if isinstance(data, dict) else None
+    return info if isinstance(info, dict) else {}
+
+
+def fill_info(app: StoreApp, data: dict) -> StoreApp:
+    """Fill what a store left empty from the app's `x-docker-apps` info."""
+    info = _info(data)
+    texts = {
+        "tagline": _localized(info.get("tagline")),
+        "description": _localized(info.get("description")),
+        "tips": _localized(info.get("tips")),
+        "author": _text(info.get("author")),
+    }
+    for name, value in texts.items():
+        if value and not getattr(app, name):
+            setattr(app, name, value)
+    for name in ("icon", "website", "source"):
+        if not getattr(app, name) and (link := _link(info.get(name))):
+            setattr(app, name, link)
+    if not app.categories:
+        app.categories = _texts(info.get("category"))
+    return app
+
+
+def _variables(value) -> list[StoreVariable]:
+    return [
+        StoreVariable(
+            key=item["key"],
+            label=_localized(item.get("label")) or item["key"],
+            type=item.get("type") if item.get("type") in FIELD_TYPES else "text",
+            default=_text(item.get("default")) or None,
+            required=bool(item.get("required")),
+            min=_int(item.get("min")),
+        )
+        for item in (value if isinstance(value, list) else [])
+        if isinstance(item, dict)
+        and isinstance(item.get("key"), str)
+        and _ENV_NAME.fullmatch(item["key"])
+    ]
+
+
+def parse_docker_apps_compose(text: str, repo_id: str) -> StoreApp | None:
+    """A compose file whose `x-docker-apps` holds the app info (a title)."""
+    data = safe_load(text) or {}
+    info = _info(data)
+    services = data.get("services") if isinstance(data, dict) else None
+    if not _localized(info.get("title")) or not isinstance(services, dict):
+        return None
+    if not services:
+        return None
+    app_id = safe_id(
+        _text(info.get("id")) or _text(data.get("name")) or str(next(iter(services)))
+    )
+    main_name = _text(info.get("main")) or None
+    main = services.get(main_name) or next(iter(services.values()))
+    main = main if isinstance(main, dict) else {}
+    version = _text(info.get("version")) or split_image(_text(main.get("image")))[1]
+    web_port, web_target, web_scheme = web_endpoint(
+        main, _text(info.get("port")).strip(), _text(info.get("scheme")).lower()
+    )
+    return StoreApp(
+        id=f"{repo_id}.{app_id}",
+        repo_id=repo_id,
+        app_id=app_id,
+        kind=KIND_DOCKER_APPS,
+        name=_localized(info.get("title")),
+        version=version or "",
+        package_version=_text(info.get("version")) or _hash(text),
+        tagline=_localized(info.get("tagline")),
+        description=_localized(info.get("description")),
+        tips=_localized(info.get("tips")),
+        icon=_link(info.get("icon")),
+        categories=_texts(info.get("category")),
+        architectures=_texts(info.get("architectures")),
+        website=_link(info.get("website")),
+        source=_link(info.get("source")),
+        author=_text(info.get("author")),
+        release_notes=_localized(info.get("release_notes")) or None,
+        content_hash=_hash(text),
+        main_service=main_name,
+        web_port=web_port or _port(info.get("port")),
+        web_path=_web_path(info.get("path")),
+        web_target=web_target,
+        web_scheme=web_scheme,
+        variables=_variables(info.get("variables")),
+        compose=text,
+    )
+
+
+def render_docker_apps(app: StoreApp, project: str) -> dict:
+    data = safe_load(app.compose or "") or {}
+    data["name"] = project
+    return data
+
+
+# --- parsers: one per store format, all give StoreApps ---
+
+
+class StoreParser:
+    """Reads one store format from a repository archive and renders its apps."""
+
+    kind: str
+    # file names read from the archive
+    files: tuple[str, ...] = ("docker-compose.yml", "docker-compose.yaml")
+
+    def keeps(self, parts: list[str]) -> bool:
+        """Other files of the archive to read (Runtipi data files)."""
+        return False
+
+    def parse(
+        self, files: dict[str, str], repo_id: str, raw_url: str | None
+    ) -> list[StoreApp]:
+        raise NotImplementedError
+
+    def render(
+        self,
+        app: StoreApp,
+        project: str,
+        data_dir: str,
+        data_root: str,
+        values: dict[str, str],
+        own_data_folder: bool,
+    ) -> tuple[dict, dict[str, str]]:
+        """(compose data, variables of the store) for an install."""
+        raise NotImplementedError
+
+    def _each_compose(self, files: dict[str, str], parse, repo_id: str):
+        apps = []
+        for path, content in files.items():
+            if path.rsplit("/", 1)[-1] in self.files:
+                try:
+                    app = parse(content, repo_id)
+                except Exception as err:  # noqa: BLE001
+                    # one broken app is left out, the rest of the store loads
+                    _LOGGER.debug("App %s left out: %s", path, err)
+                    continue
+                if app:
+                    apps.append(app)
+        return apps
+
+
+class CasaOSParser(StoreParser):
+    kind = KIND_CASAOS
+
+    def parse(self, files, repo_id, raw_url):
+        return self._each_compose(files, parse_casaos_compose, repo_id)
+
+    def render(self, app, project, data_dir, data_root, values, own_data_folder):
+        data = render_casaos(app, project, data_dir, data_root, own_data_folder)
+        if port := values.get("APP_PORT"):
+            publish_web_port(data, app, str(port))
+        return data, {"AppID": project}
+
+
+class RuntipiParser(StoreParser):
+    kind = KIND_RUNTIPI
+    files = (
+        "config.json",
+        "docker-compose.yml",
+        "docker-compose.json",
+        "description.md",
+    )
+
+    def keeps(self, parts):
+        # apps/<id>/data/... is copied to the app's data folder; a path that could
+        # leave it (data//etc, data/../x) is left out
+        return (
+            parts[2:3] == ["data"]
+            and len(parts) > 3
+            and all(p not in ("", ".", "..") for p in parts[3:])
+        )
+
+    def parse(self, files, repo_id, raw_url):
+        apps = []
+        folders = {p.rsplit("/", 1)[0] for p in files if p.endswith("/config.json")}
+        for folder in sorted(folders):
+            try:
+                app = parse_runtipi(
+                    files[f"{folder}/config.json"],
+                    files.get(f"{folder}/docker-compose.yml"),
+                    files.get(f"{folder}/docker-compose.json"),
+                    repo_id,
+                    description=files.get(f"{folder}/metadata/description.md", ""),
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("App %s left out: %s", folder, err)
+                continue
+            if app:
+                data = f"{folder}/data/"
+                app.files = {
+                    p[len(data) :]: text
+                    for p, text in files.items()
+                    if p.startswith(data)
+                }
+                if raw_url:
+                    app.icon = f"{raw_url}/{folder}/metadata/logo.jpg"
+                apps.append(app)
+        return apps
+
+    def render(self, app, project, data_dir, data_root, values, own_data_folder):
+        return render_runtipi(app, project), {
+            "APP_DATA_DIR": data_dir,
+            "ROOT_FOLDER_HOST": data_root,
+            "APP_PORT": str(values.get("APP_PORT") or app.web_port or ""),
+            "APP_DOMAIN": values.get("APP_DOMAIN") or "localhost",
+            "LOCAL_DOMAIN": values.get("LOCAL_DOMAIN") or "local",
+            "APP_PROTOCOL": "http",
+            "APP_EXPOSED": "false",
+        }
+
+
+class DockerAppsParser(StoreParser):
+    """Plain compose files with the app info in `x-docker-apps`. They use
+    ${APP_DATA_DIR} for their data and ${APP_PORT} for the web port."""
+
+    kind = KIND_DOCKER_APPS
+    files = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+
+    def parse(self, files, repo_id, raw_url):
+        return self._each_compose(files, parse_docker_apps_compose, repo_id)
+
+    def render(self, app, project, data_dir, data_root, values, own_data_folder):
+        return render_docker_apps(app, project), {
+            "APP_DATA_DIR": data_dir,
+            "APP_PORT": str(values.get("APP_PORT") or app.web_port or ""),
+        }
+
+
+PARSERS: dict[str, StoreParser] = {
+    p.kind: p for p in (CasaOSParser(), RuntipiParser(), DockerAppsParser())
+}
+
+
 # --- render ---
 
 
@@ -659,25 +901,10 @@ def render_app(
     `own_data_folder` likewise for CasaOS apps installed before their named data
     folder was their own (see render_casaos).
     """
-    env = dict(defaults)
-    if app.kind == KIND_CASAOS:
-        data = render_casaos(app, project, data_dir, data_root, own_data_folder)
-        env["AppID"] = project
-        if port := values.get("APP_PORT"):
-            publish_web_port(data, app, str(port))
-    else:
-        data = render_runtipi(app, project)
-        env.update(
-            {
-                "APP_DATA_DIR": data_dir,
-                "ROOT_FOLDER_HOST": data_root,
-                "APP_PORT": str(values.get("APP_PORT") or app.web_port or ""),
-                "APP_DOMAIN": values.get("APP_DOMAIN") or "localhost",
-                "LOCAL_DOMAIN": values.get("LOCAL_DOMAIN") or "local",
-                "APP_PROTOCOL": "http",
-                "APP_EXPOSED": "false",
-            }
-        )
+    data, store_env = PARSERS[app.kind].render(
+        app, project, data_dir, data_root, values, own_data_folder
+    )
+    env = {**defaults, **store_env}
     if rename_containers and project not in (app.app_id, safe_id(app.name)):
         _rename_containers(data, app.app_id, project)
     _drop_desktop_http_port(data)
@@ -804,55 +1031,10 @@ def parse_archive(
 
     `raw_url` is the base for files in the repository (Runtipi app logos).
     """
-    files = _read_archive(raw, kind)
-    if kind == KIND_CASAOS:
-        apps = []
-        for path, content in files.items():
-            if path.rsplit("/", 1)[-1] in ("docker-compose.yml", "docker-compose.yaml"):
-                try:
-                    app = parse_casaos_compose(content, repo_id)
-                except Exception as err:  # noqa: BLE001
-                    # one broken app is left out, the rest of the store loads
-                    _LOGGER.debug("App %s left out: %s", path, err)
-                    continue
-                if app:
-                    apps.append(app)
-        return apps
-
-    apps = []
-    folders = {p.rsplit("/", 1)[0] for p in files if p.endswith("/config.json")}
-    for folder in sorted(folders):
-        try:
-            app = parse_runtipi(
-                files[f"{folder}/config.json"],
-                files.get(f"{folder}/docker-compose.yml"),
-                files.get(f"{folder}/docker-compose.json"),
-                repo_id,
-                description=files.get(f"{folder}/metadata/description.md", ""),
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("App %s left out: %s", folder, err)
-            continue
-        if app:
-            data = f"{folder}/data/"
-            app.files = {
-                p[len(data) :]: text for p, text in files.items() if p.startswith(data)
-            }
-            if raw_url:
-                app.icon = f"{raw_url}/{folder}/metadata/logo.jpg"
-            apps.append(app)
-    return apps
+    parser = PARSERS[kind]
+    return parser.parse(_read_archive(raw, parser), repo_id, raw_url)
 
 
-_WANTED = {
-    KIND_CASAOS: ("docker-compose.yml", "docker-compose.yaml"),
-    KIND_RUNTIPI: (
-        "config.json",
-        "docker-compose.yml",
-        "docker-compose.json",
-        "description.md",
-    ),
-}
 _MAX_FILE = 512 * 1024
 # a repository is refused beyond these (Runtipi, the biggest, keeps ~2700 files)
 MAX_FILES = 20_000
@@ -864,7 +1046,7 @@ class ArchiveTooBig(ValueError):
     """A repository archive beyond the limits: refused, not read on."""
 
 
-def _read_archive(raw: bytes | bytearray, kind: str) -> dict[str, str]:
+def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]:
     files: dict[str, str] = {}
     kept = 0  # bytes of text kept
 
@@ -872,15 +1054,8 @@ def _read_archive(raw: bytes | bytearray, kind: str) -> dict[str, str]:
         nonlocal kept
         path = _strip_root(name)
         parts = path.split("/")
-        # Runtipi: apps/<id>/data/... is copied to the app's data folder; a path
-        # that could leave it (data//etc, data/../x) is left out
-        data = (
-            kind == KIND_RUNTIPI
-            and parts[2:3] == ["data"]
-            and len(parts) > 3
-            and all(p not in ("", ".", "..") for p in parts[3:])
-        )
-        if parts[-1] not in _WANTED[kind] and not data:
+        data = parser.keeps(parts)
+        if parts[-1] not in parser.files and not data:
             return
         if len(files) >= MAX_FILES:
             raise ArchiveTooBig(f"repository is too big: more than {MAX_FILES} files")
