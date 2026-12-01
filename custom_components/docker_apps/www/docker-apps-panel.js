@@ -1550,7 +1550,7 @@ class DockerAppsPanel extends HTMLElement {
       // ports besides the web port: reachable on the network, so worth seeing
       const others = (ports.ports || []).filter((p) => p !== ports.web_port && p !== ports.requested_web_port && !ports.busy.includes(p));
       if (others.length) {
-        notes.push(["info", `${esc(app.name)} also opens port${others.length > 1 ? "s" : ""} ${others.join(", ")} on the host, reachable from your network.`]);
+        notes.push(["info", `Exposed port${others.length > 1 ? "s" : ""} ${others.map((p) => `<code>${p}</code>`).join(", ")}`]);
       }
       if (ports.busy.length) {
         notes.push(["bad", `Port ${ports.busy.join(", ")} is used by another app or service, and ${esc(app.name)} needs it, so it can't be installed.`]);
