@@ -110,7 +110,7 @@ const serviceList = (services) =>
       const on = s.on ?? s.enabled;
       // the switch after the name: names line up, required ones have none
       const name = s.optional
-        ? `<b>${esc(s.name)}</b> <label class="toggle small" title="${t("On or off")}"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)}" ${on ? "checked" : ""}></label>`
+        ? `<b>${esc(s.name)}</b> <label class="toggle" title="${t("On or off")}"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)}" ${on ? "checked" : ""}></label>`
         : `<b>${esc(s.name)}</b>`;
       const needed = s.needed_by?.length ? `<div class="muted">${esc(t("Needed by {apps}", { apps: s.needed_by.join(", ") }))}</div>` : "";
       return `<li>${name} <span class="muted mono">${esc(s.image)}</span>
@@ -264,16 +264,26 @@ const STYLE = `
 
   .footer { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 16px; }
   .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; user-select: none; }
-  .toggle input { width: 34px; height: 20px; appearance: none; border-radius: 10px; background: var(--disabled-color, #bdbdbd);
+  /* one switch size everywhere; the label makes the target larger */
+  .toggle input { width: 30px; height: 18px; flex: none; appearance: none; border-radius: 9px; background: var(--disabled-color, #bdbdbd);
     position: relative; cursor: pointer; transition: background .15s; margin: 0; padding: 0; border: none; }
-  .toggle input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  .toggle input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
     background: #fff; transition: left .15s; }
   .toggle input:checked { background: var(--primary-color); }
-  .toggle input:checked::after { left: 16px; }
+  .toggle input:checked::after { left: 14px; }
   .toggle input:disabled { opacity: .4; }
-  .toggle.small input { width: 26px; height: 14px; border-radius: 7px; }
-  .toggle.small input::after { top: 2px; left: 2px; width: 10px; height: 10px; }
-  .toggle.small input:checked::after { left: 14px; }
+  /* a visible focus ring for keyboard users, in every control */
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .filter-chip { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px; cursor: pointer;
+    font: inherit; font-size: 14px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); }
+  .filter-chip ha-icon { --mdc-icon-size: 18px; color: var(--secondary-text-color); }
+  .filter-chip.on { background: rgba(var(--rgb-primary-color, 3,169,244), .12); border-color: var(--primary-color);
+    color: color-mix(in srgb, var(--primary-color) 60%, var(--primary-text-color)); }
+  .filter-chip.on ha-icon { color: inherit; }
+  .filter-chip .count { font-size: 12px; color: var(--secondary-text-color); }
+  /* store cards of a row have the same height */
+  .grid.store { align-items: stretch; }
   .menu-wrap { position: relative; }
   .menu { position: absolute; right: 0; bottom: 40px; z-index: 5; min-width: 200px; padding: 6px 0;
     background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 10px;
@@ -330,7 +340,6 @@ const STYLE = `
   dialog input:disabled, dialog select:disabled { opacity: .6; }
   dialog input.invalid { border-color: var(--error-color, #db4437); }
   dialog label.toggle { display: flex; color: inherit; font-size: 14px; margin: 16px 0 0; }
-  dialog .toggle input { width: 34px; }
   dialog h3, details.fold > summary { font-size: 13px; font-weight: 500; color: var(--secondary-text-color);
     text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 6px; }
   details.fold > summary { display: flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; margin: 0; }
@@ -386,6 +395,10 @@ const STYLE = `
     .icon-btn { width: 44px; height: 44px; } .icon-btn.small { width: 40px; height: 40px; }
     .act { height: 44px; padding: 0 12px; } .act .label { display: none; }
     .container .line, .reason { font-size: 13px; }
+    .filter-chip { height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
   }
 `;
 
@@ -397,6 +410,7 @@ class DockerAppsPanel extends HTMLElement {
     this._filter = "";
     this._category = "";
     this._repo = "";
+    this._installedOnly = false;
     this._state = null;
     this._store = null;
     this._resources = null;
@@ -444,7 +458,18 @@ class DockerAppsPanel extends HTMLElement {
     }, REFRESH_MS);
     // on the document: a re-render moves the focus out of the panel
     this._onKey = (ev) => {
-      if (ev.key === "Escape" && this._menu) this._closeMenu();
+      if (!this._menu) return;
+      if (ev.key === "Escape") {
+        const app = this._menu;
+        this._closeMenu();
+        this.shadowRoot.querySelector(`[data-action=menu][data-app="${CSS.escape(app)}"]`)?.focus();
+      } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        const items = [...this.shadowRoot.querySelectorAll(".menu [role=menuitem]")];
+        const at = items.indexOf(this.shadowRoot.activeElement);
+        const next = ev.key === "ArrowDown" ? at + 1 : at - 1;
+        items[(next + items.length) % items.length]?.focus();
+        ev.preventDefault();
+      }
     };
     document.addEventListener("keydown", this._onKey);
   }
@@ -517,8 +542,8 @@ class DockerAppsPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
       <header><ha-menu-button></ha-menu-button><h1>${t("Apps")}</h1><span class="host"></span></header>
-      <nav>${Object.entries(TABS)
-        .map(([tab, [, label]]) => `<button data-tab="${tab}" class="${tab === this._tab ? "active" : ""}">${esc(t(label))}</button>`)
+      <nav role="tablist">${Object.entries(TABS)
+        .map(([tab, [, label]]) => `<button role="tab" data-tab="${tab}" aria-selected="${tab === this._tab}" class="${tab === this._tab ? "active" : ""}">${esc(t(label))}</button>`)
         .join("")}</nav>
       <main><div class="empty">${t("Loading…")}</div></main>
       <dialog id="dialog"></dialog>`;
@@ -549,7 +574,10 @@ class DockerAppsPanel extends HTMLElement {
     history.replaceState(history.state, "", `#${TABS[tab][0]}`);
     this._filter = "";
     this._menu = null;
-    this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    this.shadowRoot.querySelectorAll("nav button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+      b.setAttribute("aria-selected", b.dataset.tab === tab);
+    });
     this.shadowRoot.querySelector("main").innerHTML = `<div class="empty">${t("Loading…")}</div>`;
     this._load();
   }
@@ -607,6 +635,7 @@ class DockerAppsPanel extends HTMLElement {
     const cpu = app.containers.reduce((s, c) => s + (c.cpu || 0), 0);
     const mem = app.containers.reduce((s, c) => s + (c.memory || 0), 0);
     const started = app.containers.map((c) => c.started).filter(Boolean).sort()[0];
+    const finished = app.containers.map((c) => c.finished).filter(Boolean).sort().at(-1);
     const update = app.update;
     const k = esc(app.key);
     const data = `data-app="${k}"`;
@@ -678,7 +707,7 @@ class DockerAppsPanel extends HTMLElement {
         ${readOnly ? "" : act("restart", "restart", "Restart")}
         ${readOnly || isSelf ? "" : power}
         ${readOnly || !menuItems.length ? "" : `<div class="menu-wrap">
-          ${iconButton("menu", "dots-vertical", t("More"), { data, disabled: busy })}
+          ${iconButton("menu", "dots-vertical", t("More"), { data: `${data} aria-haspopup="menu" aria-expanded="${this._menu === app.key}"`, disabled: busy })}
           ${this._menu === app.key ? `<div class="menu" role="menu">${menuItems
             .map((item) => (item === "-"
               ? "<hr>"
@@ -701,11 +730,13 @@ class DockerAppsPanel extends HTMLElement {
           </div>
           ${app.busy ? `<progress ${app.progress == null ? "" : `value="${app.progress}" max="100"`}></progress>` : ""}
           ${banner}${failure}
-          <div class="metrics">
-            <span class="metric" title="CPU">${icon("cpu-64-bit")}${cpu.toFixed(1)}%</span>
-            <span class="metric" title="${t("Memory")}">${icon("memory")}${bytes(mem)}</span>
-            <span class="metric" title="${t("Up since")}">${icon("clock-outline")}${since(started)}</span>
-          </div>
+          ${started
+            ? `<div class="metrics">
+                <span class="metric" title="CPU">${icon("cpu-64-bit")}${cpu.toFixed(1)}%</span>
+                <span class="metric" title="${t("Memory")}">${icon("memory")}${bytes(mem)}</span>
+                <span class="metric" title="${t("Up since")}">${icon("clock-outline")}${since(started)}</span>
+              </div>`
+            : finished ? `<div class="metrics"><span class="metric">${icon("clock-outline")}${esc(t("stopped {time} ago", { time: since(finished) }))}</span></div>` : ""}
         </div>
         <div class="section">
           <button class="containers-toggle ${open ? "open" : ""}" data-action="toggle" ${data} aria-expanded="${open}">
@@ -788,8 +819,10 @@ class DockerAppsPanel extends HTMLElement {
     const apps = inRepo.filter(
       (a) =>
         (!filter || a.name.toLowerCase().includes(filter) || (a.tagline || "").toLowerCase().includes(filter)) &&
-        (!category || a.categories.some((c) => c.toLowerCase() === category)),
+        (!category || a.categories.some((c) => c.toLowerCase() === category)) &&
+        (!this._installedOnly || a.installed),
     );
+    const installed = inRepo.filter((a) => a.installed).length;
     return `
       ${store.repositories.filter((r) => r.error).map((r) => `<div class="notice">${icon("alert-outline")}<div>${esc(r.name)}: ${esc(r.error)}</div></div>`).join("")}
       <div class="toolbar">
@@ -800,9 +833,11 @@ class DockerAppsPanel extends HTMLElement {
           : ""}
         <select data-input="category" id="category"><option value="">${t("All categories")}</option>
           ${categories.map(([key, label]) => `<option value="${esc(key)}" ${key === category ? "selected" : ""}>${esc(label[0].toUpperCase() + label.slice(1))}</option>`).join("")}</select>
+        <button class="filter-chip ${this._installedOnly ? "on" : ""}" data-action="installed-only" aria-pressed="${!!this._installedOnly}">
+          ${icon(this._installedOnly ? "check" : "filter-variant")}${t("Installed")} <span class="count">${installed}</span></button>
         <button class="btn" data-action="refresh-store" ${this._pending.has("refresh-store") ? "disabled" : ""}>${icon("refresh")} ${t("Refresh")}</button>
       </div>
-      <div class="grid">${apps.slice(0, this._shown).map((a) => this._renderStoreApp(a)).join("") || `<div class="empty">${t("No apps found")}</div>`}</div>
+      <div class="grid store">${apps.slice(0, this._shown).map((a) => this._renderStoreApp(a)).join("") || `<div class="empty">${t("No apps found")}</div>`}</div>
       ${apps.length > this._shown ? `<div class="empty"><button class="btn" data-action="more">${esc(t("Show more ({n} left)", { n: apps.length - this._shown }))}</button></div>` : ""}`;
   }
 
@@ -888,6 +923,12 @@ class DockerAppsPanel extends HTMLElement {
       this._renderMain();
       return;
     }
+    if (action === "installed-only") {
+      this._installedOnly = !this._installedOnly;
+      this._shown = STORE_PAGE;
+      this._renderMain();
+      return;
+    }
     if (action === "more") {
       this._shown += STORE_PAGE;
       this._renderMain();
@@ -896,6 +937,8 @@ class DockerAppsPanel extends HTMLElement {
     if (action === "menu") {
       this._menu = this._menu === app ? null : app;
       this._renderMain();
+      // keyboard users land in the menu; arrows move, Escape closes
+      this.shadowRoot.querySelector(".menu [role=menuitem]")?.focus();
       return;
     }
     if (this._menu) this._closeMenu();
