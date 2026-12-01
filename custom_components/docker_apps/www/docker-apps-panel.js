@@ -94,7 +94,7 @@ const serviceList = (services) =>
       const on = s.on ?? s.enabled;
       // the switch after the name: names line up, required ones have none
       const name = s.optional
-        ? `<b>${esc(s.name)}</b> <label class="toggle" title="On or off"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)} on" ${on ? "checked" : ""}></label>`
+        ? `<b>${esc(s.name)}</b> <label class="toggle small" title="On or off"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)} on" ${on ? "checked" : ""}></label>`
         : `<b>${esc(s.name)}</b>`;
       const needed = s.needed_by?.length ? `<div class="muted">Needed by ${s.needed_by.map(esc).join(", ")}</div>` : "";
       return `<li>${name} <span class="muted mono">${esc(s.image)}</span>
@@ -114,6 +114,10 @@ const ENTITY_ICONS = {
 // a warning for apps other apps require
 const requiredBy = (app) =>
   app.required_by?.length ? `<div class="banner error">${icon("alert-outline")}<div class="grow">Required by ${app.required_by.map(esc).join(", ")}: they may stop working.</div></div>` : "";
+
+// a section that starts folded; its title says what is in it
+const fold = (title, body) =>
+  `<details class="fold"><summary>${icon("chevron-right")}${title}</summary>${body}</details>`;
 
 // the switches of serviceList: {service: on}
 const chosenServices = (root) =>
@@ -234,6 +238,9 @@ const STYLE = `
   .toggle input:checked { background: var(--primary-color); }
   .toggle input:checked::after { left: 16px; }
   .toggle input:disabled { opacity: .4; }
+  .toggle.small input { width: 26px; height: 14px; border-radius: 7px; }
+  .toggle.small input::after { top: 2px; left: 2px; width: 10px; height: 10px; }
+  .toggle.small input:checked::after { left: 14px; }
   .menu-wrap { position: relative; }
   .menu { position: absolute; right: 0; bottom: 40px; z-index: 5; min-width: 200px; padding: 6px 0;
     background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 10px;
@@ -289,8 +296,14 @@ const STYLE = `
   dialog input.invalid { border-color: var(--error-color, #db4437); }
   dialog label.toggle { display: flex; color: inherit; font-size: 14px; margin: 16px 0 0; }
   dialog .toggle input { width: 34px; }
-  dialog h3 { font-size: 13px; font-weight: 500; color: var(--secondary-text-color); text-transform: uppercase;
-    letter-spacing: .04em; margin: 18px 0 6px; }
+  dialog h3, details.fold > summary { font-size: 13px; font-weight: 500; color: var(--secondary-text-color);
+    text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 6px; }
+  details.fold > summary { display: flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; margin: 0; }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary ha-icon { --mdc-icon-size: 18px; transition: transform .15s; }
+  details.fold[open] > summary ha-icon { transform: rotate(90deg); }
+  details.fold { margin: 18px 0 6px; }
+  details.fold > :not(summary) { margin-top: 6px; }
   .versions { display: flex; align-items: center; gap: 10px; font-size: 18px; margin: 4px 0 8px; flex-wrap: wrap; }
   .versions .mono { font-size: 18px; }
   .versions .from { color: var(--secondary-text-color); }
@@ -1495,8 +1508,11 @@ class DockerAppsPanel extends HTMLElement {
        ${app.tips ? `<h3>Notes</h3><div class="md" id="tips"></div><div class="muted hint">Shown again under About… on the app.</div>` : ""}
        ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">Requires ${app.requires.map((r) => `${esc(r.app)}${r.installed ? "" : " (not installed: install it first)"}`).join(", ")}. It is started before this app.</div></div>` : ""}
        ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later."}</div></div>` : ""}
-       <h3>Containers</h3>${serviceList(app.services)}
-       ${app.entities?.length ? `<h3>Entities</h3><ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(e.platform.replace("_", " "))}</span></li>`).join("")}</ul><div class="muted hint">Added to Home Assistant on the app's device.</div>` : ""}
+       ${fold(
+         `Containers · ${app.services.length}${app.services.some((s) => s.optional) ? `, ${app.services.filter((s) => s.optional).length} optional` : ""}`,
+         serviceList(app.services),
+       )}
+       ${app.entities?.length ? fold(`Entities · ${app.entities.length}`, `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(e.platform.replace("_", " "))}</span></li>`).join("")}</ul><div class="muted hint">Added to Home Assistant on the app's device.</div>`) : ""}
        ${app.services.some((s) => s.optional) ? `<div class="muted hint">Optional services can be turned on or off later under Optional services….</div>` : ""}
        <label>Name (compose project)</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
        ${app.web_port ? `<label>Web port</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
