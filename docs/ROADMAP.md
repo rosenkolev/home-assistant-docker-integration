@@ -1,4 +1,4 @@
-<!-- cspell:words Coolify Dokploy Komodo Chadburn cronify Nextcloud Collabora Tika Gotenberg -->
+<!-- cspell:words Coolify Dokploy Komodo Chadburn cronify Nextcloud Collabora Tika Gotenberg Frigate -->
 # Roadmap
 
 Planned features. Nothing here is built yet.
@@ -199,4 +199,82 @@ services:
 - [ ] Ask before stopping, updating or removing an app that others require; stop and start dependents around a database update.
 - [ ] Refuse dependency loops.
 - [ ] Requirements editable in Settings, saved to the override.
+- [ ] Tests, and documentation in `docs/REFERENCE.md`.
+
+## App entities
+
+An app says in its compose file which Home Assistant entities it adds: the number of photos in Immich, the time of the last backup, whether a sync failed, a button that starts a library scan. The integration creates them on the app's device.
+
+### What exists
+
+- Every app already has a status sensor, a switch, buttons and an update entity, and the `docker_apps_event` event.
+- Apps that speak MQTT (Zigbee2MQTT, Frigate) create their own entities with MQTT discovery. They need a broker and the Home Assistant MQTT integration.
+- Most self-hosted apps don't speak MQTT. Many have an HTTP API, and some a Prometheus `/metrics` endpoint.
+- Home Assistant has REST, scrape and webhook features, but each entity is set up by hand and doesn't belong to the app.
+
+### Design
+
+The integration creates the entities itself, from a list in `x-docker-apps`. MQTT is one source among others, not the base: an MQTT-only design needs a broker for every app, and apps that speak MQTT add their entities on their own already.
+
+```yaml
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:v2.3.0
+    x-docker-apps:
+      entities:
+        - key: photos                 # unique in the app
+          name: Photos
+          platform: sensor
+          source: http                # poll an endpoint of this container
+          url: http://server:2283/api/server/statistics
+          headers: { x-api-key: "${IMMICH_API_KEY}" }   # values from .env
+          value: photos               # path in the JSON
+          unit: photos
+          state_class: total
+          interval: 15m
+        - key: last_sync
+          platform: sensor
+          device_class: timestamp
+          source: push                # the app posts JSON to $DOCKER_APPS_PUSH_URL
+          value: finished_at
+        - key: sync_failed
+          platform: binary_sensor
+          source: exit_code           # the last run of a job service failed
+        - key: scan
+          platform: button
+          press: { method: POST, url: http://server:2283/api/jobs/library }
+        - key: queue
+          platform: sensor
+          source: mqtt                # needs a broker and the MQTT integration
+          topic: immich/queue
+```
+
+Sources:
+
+| Source | Value from | Notes |
+|---|---|---|
+| `docker` | container state, health, exit code, CPU, memory | Data the integration has today. |
+| `exit_code` | the last run of a job service | With scheduled apps. |
+| `push` | a Home Assistant webhook; its URL is given to the app as `DOCKER_APPS_PUSH_URL` | For backups and syncs: the script posts its result when it ends. Local network only. |
+| `http` | an endpoint polled every `interval`, a value from the JSON | For most apps with an API. |
+| `prometheus` | a `/metrics` endpoint, one metric by name | |
+| `mqtt` | a topic | Only when the MQTT integration is set up. |
+
+- Platforms: `sensor`, `binary_sensor`, `button` (one HTTP call), later `switch` (a call for on and one for off).
+- Entities belong to the app's device. The unique id is made of the entry, the app and `key`. An entity goes when its declaration goes.
+- A host name in a URL that is a service of the app (`server:2283`) means that container. The integration finds its address through Docker, or uses the port published on the Docker host. Home Assistant doesn't join the app's network.
+- Entities are unavailable while the app is stopped.
+- `${...}` values come from the app's `.env`. Secrets never show in attributes or diagnostics.
+- Declarations in `compose.override.yaml` win: the user can add, change or remove entities.
+- Entities that come with a store app run only after the user confirms them, like host access. A `button` can call only containers of its own app.
+- Store apps (CasaOS, Runtipi) have no such list. The user can add one in the override; ready blocks for popular apps can come later.
+- For apps that speak MQTT, the integration only connects them: it sets the broker address and login in their settings.
+
+### To do
+
+- [ ] Phase 1: read `x-docker-apps.entities`; the `docker`, `exit_code` and `push` sources; `sensor` and `binary_sensor`.
+- [ ] Phase 2: the `http` and `prometheus` sources, with interval and timeout; unavailable while the app is stopped.
+- [ ] Phase 3: `button` actions; the user confirms entities that come from a store.
+- [ ] Phase 4: the `mqtt` source, and connecting MQTT apps to the broker.
+- [ ] Phase 5: an entities dialog in Settings that writes to the override.
 - [ ] Tests, and documentation in `docs/REFERENCE.md`.
