@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -83,6 +83,22 @@ def as_text(value: Any) -> str | None:
         return None
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text[:MAX_STATE]
+
+
+def as_timestamp(value: Any) -> datetime | None:
+    """A time from an app: ISO text, or seconds since 1970. Home Assistant wants
+    it with a time zone; one without is taken as UTC."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return dt_util.utc_from_timestamp(value)
+        except (OverflowError, OSError, ValueError):
+            return None
+    parsed = dt_util.parse_datetime(str(value))
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_util.UTC)
+    return parsed
 
 
 def check_entity(entity: EntityDefinition) -> str | None:
@@ -312,7 +328,14 @@ class AppEntities:
             self.apps.pop(app_key)
 
         registry = er.async_get(self.hass)
-        known = runtime.manager.definitions
+        # a mistake in an app's entities or http block drops those entities from
+        # its definition: they are left out, not removed, so fixing the mistake
+        # brings them back with the user's names, areas and settings
+        known = {
+            key
+            for key, definition in runtime.manager.definitions.items()
+            if not any(p.startswith(("entities", "http")) for p in definition.problems)
+        }
         for uid, (app_key, old, entity) in list(self._added.items()):
             new = wanted.get(uid, (None, None))[1]
             if new == old:
@@ -335,7 +358,7 @@ class AppEntities:
                 # names and areas, for when it comes back. A removed app's device
                 # goes with its entities.
                 self.hass.async_create_task(entity.async_remove())
-        self._remove_orphans(registry, declared, set(known))
+        self._remove_orphans(registry, declared, known)
 
         new: dict[Platform, list[Entity]] = {}
         for uid, (app_key, entity_def) in wanted.items():
@@ -432,7 +455,9 @@ class DeclaredSensor(PolledEntity, SensorEntity):
         if value is None:
             return None
         if self.device_class == SensorDeviceClass.TIMESTAMP:
-            return dt_util.parse_datetime(str(value))
+            return as_timestamp(value)
+        if self.device_class == SensorDeviceClass.DATE:
+            return dt_util.parse_date(str(value)[:10])
         if self.state_class or self.native_unit_of_measurement:
             try:
                 return float(value)

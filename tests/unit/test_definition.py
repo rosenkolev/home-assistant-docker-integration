@@ -106,8 +106,26 @@ def test__parse_definition_skips_only_what_is_wrong():
 
 
 def test__parse_definition_never_raises():
-    for data in (None, "text", [], {"x-docker-apps": "x"}, {"services": {"a": None}}):
+    for data in (
+        None,
+        "text",
+        [],
+        {"x-docker-apps": "x"},
+        {"services": {"a": None}},
+        {"services": ["a", "b"]},
+    ):
         assert parse_definition(data).entities == {}
+
+
+def test__a_required_port_must_be_a_port():
+    for port, ok in (
+        ("db:5432", True),
+        ("db:65535", True),
+        ("db:0", False),
+        ("db:99999", False),
+    ):
+        data = {"x-docker-apps": {"requires": [{"port": port}]}}
+        assert bool(parse_definition(data).requires) is ok, port
 
 
 def test__a_short_interval_gets_a_shorter_timeout():

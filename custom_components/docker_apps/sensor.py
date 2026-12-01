@@ -84,7 +84,7 @@ class AppStatusSensor(AppEntity, SensorEntity):
     def native_value(self) -> str:
         return app_status(
             self.docker_data.app_containers(self.app_key),
-            self.runtime.manager.busy.get(self.app_key),
+            self.runtime.manager.busy_label(self.app_key),
         )
 
     @property
@@ -103,7 +103,7 @@ class AppStatusSensor(AppEntity, SensorEntity):
             "web_path": web[1] if web else None,
             "web_scheme": web[2] if web else None,
             "managed": manager.is_managed(self.app_key),
-            "busy": manager.busy.get(self.app_key),
+            "busy": manager.busy_label(self.app_key),
             "containers": [
                 {
                     "name": c.name,

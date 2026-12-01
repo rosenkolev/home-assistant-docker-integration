@@ -86,6 +86,26 @@ async def test__an_update_doesnt_turn_off_a_service_the_app_had(manager):  # noq
     assert "worker" in services_of(manager)
 
 
+async def test__an_update_that_drops_a_service_drops_its_settings(manager, tmp_path):  # noqa: F811
+    await install(manager, preview=True)
+    override_file = tmp_path / "apps" / "notes" / "compose.override.yaml"
+    # the user's own service, with an image, is not the package's to drop
+    override_file.write_text(
+        override_file.read_text("utf-8") + "  mine:\n    image: mine:1\n", "utf-8"
+    )
+    # the next package has no preview service
+    without = COMPOSE.split("  preview:")[0]
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(without, "repo"),
+        app_key="notes",
+        is_update=True,
+        data=await manager.client.async_fetch(),
+    )
+    services = load_yaml(override_file.read_text("utf-8"))["services"]
+    assert "preview" not in services
+    assert services["mine"] == {"image": "mine:1"}
+
+
 async def test__settings_leave_profile_services_started_by_hand(manager):  # noqa: F811
     await install(manager)
     data = await manager.client.async_fetch()

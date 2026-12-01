@@ -17,6 +17,8 @@ from ._definition import parse_definition
 # a port of the host the app's entities call, not one the app publishes
 PORT_ACCESS = "Home Assistant calls port {port} on the host for the app's entities"
 _PORT_ACCESS = re.compile(r"^Home Assistant calls port (\d+) on the host")
+# the app gets the host, user and password of Home Assistant's MQTT broker
+MQTT_ACCESS = "The login of Home Assistant's MQTT broker"
 
 
 def approved_ports(access: list[str]) -> set[int]:
@@ -41,11 +43,14 @@ def published(compose: dict) -> set[int]:
     return ports
 
 
-def _entity_ports(found: set[str], compose: dict) -> None:
-    """Ports of the host the app's entities call that the app doesn't publish."""
-    own = published(compose)
-    for port in sorted(parse_definition(compose).ports() - own):
+def _definition_access(found: set[str], compose: dict) -> None:
+    """What x-docker-apps asks of Home Assistant: ports of the host the app's
+    entities call that the app doesn't publish, and the MQTT broker login."""
+    definition = parse_definition(compose)
+    for port in sorted(definition.ports() - published(compose)):
         found.add(PORT_ACCESS.format(port=port))
+    if definition.mqtt:
+        found.add(MQTT_ACCESS)
 
 
 # host files an app may read without it being access worth a question
@@ -121,7 +126,7 @@ def host_access(compose: dict, app_dir: str, data_root: str) -> list[str]:
     services = compose.get("services") or {}
     _volumes(found, compose, app_dir, data_root)
     _files(found, compose, app_dir, data_root)
-    _entity_ports(found, compose)
+    _definition_access(found, compose)
     for service in services.values():
         if not isinstance(service, dict):
             continue

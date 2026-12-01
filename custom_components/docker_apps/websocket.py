@@ -139,7 +139,7 @@ def ws_state(
                 "exclude": settings.exclude,
                 "upstream": settings.upstream,
                 "allow_db_minor": settings.allow_db_minor,
-                "busy": manager.busy.get(app.key),
+                "busy": manager.busy_label(app.key),
                 "progress": manager.progress.get(app.key),
                 "web": app_web(runtime, app),
                 "device_id": device.id if device else None,

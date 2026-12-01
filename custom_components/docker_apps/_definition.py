@@ -56,6 +56,12 @@ def _below(low: str, high: str, message: str):
     return check
 
 
+def _host_port(value: str) -> str:
+    if not 1 <= int(value.rsplit(":", 1)[1]) <= 65535:
+        raise vol.Invalid(f"'{value}' has no port between 1 and 65535")
+    return value
+
+
 def _env_name(value: Any) -> str:
     text = str(value)
     if not _ENV_NAME.match(text):
@@ -188,7 +194,7 @@ _REQUIREMENT = vol.Any(
     ),
     vol.Schema(
         {
-            vol.Required("port"): vol.Match(r"^[\w.-]+:\d{1,5}$"),
+            vol.Required("port"): vol.All(vol.Match(r"^[\w.-]+:\d{1,5}$"), _host_port),
             vol.Optional("timeout", default=60): vol.All(duration, vol.Range(1, 1800)),
         }
     ),
@@ -317,7 +323,8 @@ def parse_definition(compose: Any) -> AppDefinition:
         if k not in ("requires", "mqtt", "http", "entities")
     }
 
-    for name, spec in (compose.get("services") or {}).items():
+    services = compose.get("services")
+    for name, spec in (services if isinstance(services, dict) else {}).items():
         spec = spec if isinstance(spec, dict) else {}
         own = spec.get(KEY)
         try:

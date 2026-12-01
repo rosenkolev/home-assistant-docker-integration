@@ -217,6 +217,24 @@ def test__docker_apps_without_a_name_are_named_by_their_folder():
     assert sorted(a.app_id for a in apps) == ["one", "two"]
 
 
+def test__one_compose_file_per_folder_and_one_app_per_id():
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+        for path, title in (
+            ("store-main/Apps/one/docker-compose.yml", "Old"),
+            ("store-main/Apps/one/compose.yaml", "New"),
+            ("store-main/Apps/two/compose.yaml", "Same id"),
+        ):
+            # two names the same id as one
+            extra = "  id: one\n" if title == "Same id" else ""
+            data = f"x-docker-apps:\n  title: {title}\n{extra}services: {{app: {{image: a}}}}\n".encode()
+            info = tarfile.TarInfo(path)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
+    assert [a.name for a in apps] == ["New"]
+
+
 def test__service_notes_lists_descriptions_of_variables_ports_and_folders():
     data = yaml.safe_load(CASAOS)
     data["services"]["jellyfin"]["x-casaos"] = {

@@ -7,6 +7,13 @@ export const TRANSLATIONS = {
     // tabs, tiles, tables
     "Apps": "Приложения",
     "Installed": "Инсталирани",
+    "Installed|app": "Инсталирано",
+    "Saving…": "Записване…",
+    "Updating…": "Обновяване…",
+    "Recreating…": "Пресъздаване…",
+    "Rolling back…": "Връщане назад…",
+    "Waiting for {what}": "Чака {what}",
+    "{folder} is filled in but not added. Save without it?": "{folder} е попълнено, но не е добавено. Да се запише ли без него?",
     "App store": "Магазин",
     "Images & volumes": "Образи и томове",
     "Running": "Работи",

@@ -574,6 +574,8 @@ class AppManager:
         self.data_root = data_root.rstrip("/")
         self.settings: dict[str, AppSettings] = {}
         self.busy: dict[str, str] = {}
+        # app key -> what it waits for before it starts (a required app, a port)
+        self.waiting: dict[str, str] = {}
         # app key -> store app id, while a store app is being installed
         self.installing: dict[str, str] = {}
         self.progress: dict[str, float | None] = {}
@@ -1293,6 +1295,14 @@ class AppManager:
             if not await self._async_app_ready(target, False, data):
                 if not requirement.start:
                     raise AppError(f"{app_key} requires {target}: start it first")
+                # an app in the middle of an update, recreate or removal is not
+                # started from under it
+                if target in self.busy:
+                    raise AppError(
+                        f"{app_key} requires {target}, which is changing; "
+                        "try again when it is done"
+                    )
+                self.check_alone(target)
                 await self._async_start_app(target, data, chain)
             await self._async_wait_app(app_key, target, requirement, data)
 
@@ -1307,18 +1317,19 @@ class AppManager:
 
     @asynccontextmanager
     async def _waiting(self, app_key: str, what: str):
-        """Shown on the app card while it waits."""
-        before = self.busy.get(app_key)
-        self.busy[app_key] = f"waiting for {what}"
+        """Shown on the app card while it waits. Kept apart from `busy`: a wait can
+        overlap an operation of the app, and neither may end the other."""
+        self.waiting[app_key] = f"waiting for {what}"
         self._notify()
         try:
             yield
         finally:
-            if before is None:
-                self.busy.pop(app_key, None)
-            else:
-                self.busy[app_key] = before
+            self.waiting.pop(app_key, None)
             self._notify()
+
+    def busy_label(self, app_key: str) -> str | None:
+        """What the app is doing now, for the card and the status sensor."""
+        return self.busy.get(app_key) or self.waiting.get(app_key)
 
     async def _async_wait_app(
         self, app_key: str, target: str, requirement, data: DockerData
@@ -2070,6 +2081,27 @@ class AppManager:
 
         await self.hass.async_add_executor_job(run)
 
+    async def _async_drop_gone_services(self, path: str, services: set[str]) -> None:
+        """An update can drop or rename a service: its settings in the override
+        (an optional service's choice, MQTT variables, the user's own changes)
+        would then describe a service with no image, which `docker compose` and
+        this integration refuse. A service of the user's own, with an image, stays."""
+
+        def edit(override: dict) -> bool:
+            own = override.get("services") or {}
+            gone = [
+                name
+                for name, spec in own.items()
+                if name not in services
+                and not (isinstance(spec, dict) and spec.get("image"))
+            ]
+            for name in gone:
+                _LOGGER.info("%s: dropped settings of removed service %s", path, name)
+                del own[name]
+            return bool(gone)
+
+        await self._async_edit_override_file(path, edit)
+
     # --- optional services ---
 
     async def _async_store_choices(
@@ -2205,19 +2237,20 @@ class AppManager:
                 new_folders = [app_dir] if earlier is None else []
                 if not await self._async_exists(data_dir):
                     new_folders.append(data_dir)
-            # values chosen at install time (a web port, secrets) stay on updates,
-            # and on a reinstall into the folder of an earlier install
-            values = {
-                **((installed or {}).get("values") or {}),
-                **(earlier or {}),
-                **(values or {}),
-            }
             # the same in the rendered compose file: rendering keeps x-docker-apps
             definition = await self.hass.async_add_executor_job(
                 lambda: parse_definition(safe_load(store_app.compose))
             )
-            # Home Assistant's broker fills in what the user didn't set
-            values = {**mqtt_values(self.hass, definition.mqtt), **values}
+            # values chosen at install time (a web port, secrets) stay on updates,
+            # and on a reinstall into the folder of an earlier install. Home
+            # Assistant's broker is read again each time, so a changed broker
+            # password reaches the app; what the user sets now wins
+            values = {
+                **((installed or {}).get("values") or {}),
+                **(earlier or {}),
+                **mqtt_values(self.hass, definition.mqtt),
+                **(values or {}),
+            }
             if not is_update and (
                 missing := [
                     v.label or v.key
@@ -2236,7 +2269,7 @@ class AppManager:
             # and CasaOS apps installed before keep their data folder
             own = installed.get("own_data_folder", False) if installed else True
 
-            def prepare() -> tuple[str, dict[str, str], list[str], set[int]]:
+            def prepare() -> tuple[str, dict[str, str], list[str], set[int], set[str]]:
                 # rendering and parsing YAML take a while: not in the loop
                 compose, env = self._render(store_app, app_key, values, rename, own)
                 try:
@@ -2244,11 +2277,16 @@ class AppManager:
                 except ValueError as err:
                     raise AppError(f"{store_app.name}: {err}") from err
                 access = self._access(compose, env, app_key)
-                return compose, env, access, published_ports(interpolate(compose, env))
+                ports = published_ports(interpolate(compose, env))
+                return compose, env, access, ports, set(parse_services(compose))
 
-            compose, env, access, wanted = await self.hass.async_add_executor_job(
-                prepare
-            )
+            (
+                compose,
+                env,
+                access,
+                wanted,
+                package_services,
+            ) = await self.hass.async_add_executor_job(prepare)
             check_choices(
                 {n: {"optional": s.optional} for n, s in definition.services.items()},
                 services or {},
@@ -2288,7 +2326,11 @@ class AppManager:
             original_override = await self._read(override_path) if backup else None
             # services of the installed package: their state is the user's
             installed_services = (
-                set(parse_services(await self._read(compose_path) or ""))
+                set(
+                    await self.hass.async_add_executor_job(
+                        parse_services, await self._read(compose_path) or ""
+                    )
+                )
                 if is_update
                 else set()
             )
@@ -2304,6 +2346,10 @@ class AppManager:
                 if await self._read(override_path) is None:
                     await self._write(
                         override_path, f"{OVERRIDE_HEADER}services: {{}}\n"
+                    )
+                elif is_update:
+                    await self._async_drop_gone_services(
+                        override_path, package_services
                     )
                 await self._async_store_choices(
                     override_path, definition, services, is_update, installed_services

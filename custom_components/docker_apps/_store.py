@@ -767,21 +767,34 @@ class StoreParser:
     def _each_compose(
         self, files: dict[str, str], parse, repo_id: str, with_path: bool = False
     ):
+        # one compose file per folder, the first of `self.files`: compose.yaml next
+        # to an old docker-compose.yml would otherwise give the app twice
+        chosen: dict[str, str] = {}
+        for path in sorted(
+            (p for p in files if p.rsplit("/", 1)[-1] in self.files),
+            key=lambda p: self.files.index(p.rsplit("/", 1)[-1]),
+        ):
+            chosen.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", path)
         apps = []
-        for path, content in files.items():
-            if path.rsplit("/", 1)[-1] in self.files:
-                try:
-                    app = (
-                        parse(content, repo_id, path)
-                        if with_path
-                        else parse(content, repo_id)
-                    )
-                except Exception as err:  # noqa: BLE001
-                    # one broken app is left out, the rest of the store loads
-                    _LOGGER.debug("App %s left out: %s", path, err)
-                    continue
-                if app:
-                    apps.append(app)
+        ids: set[str] = set()
+        for path in sorted(chosen.values()):
+            try:
+                app = (
+                    parse(files[path], repo_id, path)
+                    if with_path
+                    else parse(files[path], repo_id)
+                )
+            except Exception as err:  # noqa: BLE001
+                # one broken app is left out, the rest of the store loads
+                _LOGGER.debug("App %s left out: %s", path, err)
+                continue
+            if not app:
+                continue
+            if app.id in ids:
+                _LOGGER.warning("App %s left out: its id %s is taken", path, app.id)
+                continue
+            ids.add(app.id)
+            apps.append(app)
         return apps
 
 

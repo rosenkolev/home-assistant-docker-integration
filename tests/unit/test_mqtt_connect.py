@@ -4,7 +4,10 @@ from types import SimpleNamespace
 
 from custom_components.docker_apps._compose import load_yaml
 from custom_components.docker_apps._store import parse_docker_apps_compose
-from custom_components.docker_apps.apps import mqtt_values
+import pytest
+
+from custom_components.docker_apps._access import MQTT_ACCESS
+from custom_components.docker_apps.apps import HostAccessError, mqtt_values
 from tests.unit.test_store_install import manager  # noqa: F401 (fixture)
 
 SPEAKER = """
@@ -51,7 +54,7 @@ async def test__install_connects_the_app_to_the_broker(manager, tmp_path):  # no
     )
     data = await manager.client.async_fetch()
     await manager.async_install_store_app(
-        parse_docker_apps_compose(SPEAKER, "repo"), data=data
+        parse_docker_apps_compose(SPEAKER, "repo"), data=data, allow_host_access=True
     )
     folder = tmp_path / "apps" / "speaker"
     env = (folder / ".env").read_text("utf-8")
@@ -64,6 +67,33 @@ async def test__install_connects_the_app_to_the_broker(manager, tmp_path):  # no
     assert "MQTT_HOST=192.168.0.5" in container["Config"]["Env"]
 
 
+async def test__the_broker_login_needs_the_users_approval(manager):  # noqa: F811
+    with_broker(manager.hass, {"broker": "192.168.0.5", "password": "p"})
+    data = await manager.client.async_fetch()
+    with pytest.raises(HostAccessError) as err:
+        await manager.async_install_store_app(
+            parse_docker_apps_compose(SPEAKER, "repo"), data=data
+        )
+    assert MQTT_ACCESS in err.value.access
+    assert not manager.client.containers
+
+
+async def test__an_update_takes_the_new_broker_password(manager, tmp_path):  # noqa: F811
+    with_broker(manager.hass, {"broker": "192.168.0.5", "password": "old"})
+    app = parse_docker_apps_compose(SPEAKER, "repo")
+    data = await manager.client.async_fetch()
+    await manager.async_install_store_app(app, data=data, allow_host_access=True)
+    with_broker(manager.hass, {"broker": "192.168.0.5", "password": "new"})
+    await manager.async_install_store_app(
+        app,
+        app_key="speaker",
+        is_update=True,
+        data=await manager.client.async_fetch(),
+    )
+    env = (tmp_path / "apps" / "speaker" / ".env").read_text("utf-8")
+    assert "MQTT_PASSWORD=new" in env
+
+
 async def test__the_users_broker_wins(manager, tmp_path):  # noqa: F811
     with_broker(manager.hass, {"broker": "192.168.0.5", "password": "ha"})
     data = await manager.client.async_fetch()
@@ -71,6 +101,7 @@ async def test__the_users_broker_wins(manager, tmp_path):  # noqa: F811
         parse_docker_apps_compose(SPEAKER, "repo"),
         data=data,
         values={"MQTT_HOST": "10.0.0.9"},
+        allow_host_access=True,
     )
     env = (tmp_path / "apps" / "speaker" / ".env").read_text("utf-8")
     assert "MQTT_HOST=10.0.0.9" in env
@@ -81,7 +112,7 @@ async def test__a_wrong_mqtt_service_is_left_out(manager, tmp_path):  # noqa: F8
     text = SPEAKER.replace("mqtt: true", "mqtt: {service: speaker-ui}")
     data = await manager.client.async_fetch()
     await manager.async_install_store_app(
-        parse_docker_apps_compose(text, "repo"), data=data
+        parse_docker_apps_compose(text, "repo"), data=data, allow_host_access=True
     )
     override = (tmp_path / "apps" / "speaker" / "compose.override.yaml").read_text(
         "utf-8"
@@ -93,7 +124,7 @@ async def test__without_mqtt_the_app_is_installed_as_it_is(manager, tmp_path):  
     with_broker(manager.hass, None)
     data = await manager.client.async_fetch()
     await manager.async_install_store_app(
-        parse_docker_apps_compose(SPEAKER, "repo"), data=data
+        parse_docker_apps_compose(SPEAKER, "repo"), data=data, allow_host_access=True
     )
     override = (tmp_path / "apps" / "speaker" / "compose.override.yaml").read_text(
         "utf-8"

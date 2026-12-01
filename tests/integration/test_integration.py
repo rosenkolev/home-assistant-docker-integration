@@ -197,6 +197,18 @@ async def test__state_should_tell_why_a_container_failed(hass, entry, docker):
     assert failed["finished"].startswith("2026-10-23T11:00")
     assert failed["reason"] == "Error: database is not reachable"
 
+    # docker stop (143) is no failure: no log is read, no reason shown; the
+    # cache sees the new state in the list without an event
+    server.update(State="running")
+    await coordinator.async_refresh()
+    server.update(State="exited", ExitCode=143)
+    docker.logs = "should not be read\n"
+    await coordinator.async_refresh()
+    stopped = next(
+        c for c in coordinator.data.containers.values() if c.name == "immich_server"
+    )
+    assert stopped.exit_code == 143 and stopped.last_log is None
+
 
 async def test__diagnostics(hass, entry):
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)

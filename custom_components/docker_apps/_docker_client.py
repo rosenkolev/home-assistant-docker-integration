@@ -596,7 +596,10 @@ def inspect_details(inspect: dict) -> dict:
     """Details only available from /containers/{id}/json, as ContainerInfo fields."""
     state = inspect.get("State") or {}
     running = bool(state.get("Running"))
-    ended = not running and state.get("Status") in ("exited", "dead")
+    # a container in a restart loop has ended too: its exit code tells why
+    ended = bool(state.get("Restarting")) or (
+        not running and state.get("Status") in ("exited", "dead")
+    )
     return {
         "started_at": parse_time(state.get("StartedAt")) if running else None,
         "restart_count": inspect.get("RestartCount", 0),

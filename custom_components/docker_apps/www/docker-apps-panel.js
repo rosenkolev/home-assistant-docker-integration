@@ -4,11 +4,19 @@
 
 // Translations: the English text is the key and {name} fills in a value. The panel
 // speaks Home Assistant's language where it has a translation, else English. The
-// file is loaded with this file's version, so a new version isn't cached.
-const { TRANSLATIONS } = await import(new URL(`docker-apps-i18n.js${new URL(import.meta.url).search}`, import.meta.url));
+// file is loaded with this file's version, so a new version isn't cached. Without
+// it (not found, or blocked) the panel still works, in English.
+const { TRANSLATIONS } = await import(new URL(`docker-apps-i18n.js${new URL(import.meta.url).search}`, import.meta.url)).catch(
+  (err) => {
+    console.warn("Docker Apps: no translations", err);
+    return { TRANSLATIONS: {} };
+  },
+);
 let LANG = "en";
+// "Installed|app" is "Installed" in English: the part after | tells apart two
+// uses of one English word that other languages say differently
 const t = (text, vars = {}) =>
-  ((TRANSLATIONS[LANG] || {})[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => (key in vars ? vars[key] : match));
+  ((TRANSLATIONS[LANG] || {})[text] ?? text.split("|")[0]).replace(/\{(\w+)\}/g, (match, key) => (Object.hasOwn(vars, key) ? vars[key] : match));
 
 const DOMAIN = "docker_apps";
 const REFRESH_MS = 5000;
@@ -55,8 +63,30 @@ const failed = (c) => c.state !== "running" && c.exit_code != null && ![0, 130, 
 
 const STATUS_ICONS = { ok: "check-circle", warn: "alert", bad: "alert-circle", off: "stop-circle-outline", busy: "progress-clock", info: "information" };
 
+// a selector that finds a button again after a re-render
+const FOCUS_KEYS = ["action", "app", "container", "store", "service", "tab"];
+const focusSelector = (el) => {
+  const parts = FOCUS_KEYS.filter((k) => el.dataset[k] !== undefined).map(
+    (k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`,
+  );
+  return parts.length ? parts.join("") : null;
+};
+
+// what the server says an app is doing, in words
+const BUSY_LABELS = {
+  install: "Installing…",
+  update: "Updating…",
+  recreate: "Recreating…",
+  rollback: "Rolling back…",
+  uninstall: "Removing…",
+};
+const busyLabel = (busy) =>
+  busy.startsWith("waiting for ")
+    ? t("Waiting for {what}", { what: busy.slice("waiting for ".length) })
+    : t(BUSY_LABELS[busy] || busy);
+
 const appStatus = (app) => {
-  if (app.busy) return ["busy", app.busy];
+  if (app.busy) return ["busy", busyLabel(app.busy)];
   const running = app.containers.filter((c) => c.state === "running");
   // a container that keeps failing is mostly between two starts
   if (app.containers.some((c) => c.state === "restarting")) return ["bad", "Restarting"];
@@ -69,7 +99,7 @@ const appStatus = (app) => {
 };
 
 const containerStatus = (c) => {
-  if (failed(c)) return ["bad", `${c.state} (${c.exit_code})`];
+  if (failed(c)) return ["bad", `${t(c.state)} (${c.exit_code})`];
   if (c.state !== "running") return ["off", c.state];
   if (c.health === "unhealthy") return ["bad", "unhealthy"];
   if (c.health === "starting") return ["warn", "starting"];
@@ -466,7 +496,9 @@ class DockerAppsPanel extends HTMLElement {
       } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         const items = [...this.shadowRoot.querySelectorAll(".menu [role=menuitem]")];
         const at = items.indexOf(this.shadowRoot.activeElement);
-        const next = ev.key === "ArrowDown" ? at + 1 : at - 1;
+        const down = ev.key === "ArrowDown";
+        // from outside the menu: its first or last item
+        const next = at < 0 ? (down ? 0 : items.length - 1) : at + (down ? 1 : -1);
         items[(next + items.length) % items.length]?.focus();
         ev.preventDefault();
       }
@@ -590,15 +622,17 @@ class DockerAppsPanel extends HTMLElement {
       main.innerHTML = `<div class="notice">${icon("alert-outline")}<div>${esc(this._error)}</div></div>`;
       return;
     }
-    const focused = this.shadowRoot.activeElement;
-    const focusId = focused?.id;
+    // the focus moves to the same control after the re-render: by its id, else by
+    // what it does and to what (a card's Restart, a container's Logs, ...)
+    const focused = main.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement : null;
+    const focusAt = focused && (focused.id ? `#${CSS.escape(focused.id)}` : focusSelector(focused));
     const caret = focused?.selectionStart;
     const render = { apps: () => this._renderApps(), store: () => this._renderStore(), resources: () => this._renderResources() };
     main.innerHTML = render[this._tab]();
-    if (focusId) {
-      const el = this.shadowRoot.getElementById(focusId);
+    if (focusAt) {
+      const el = main.querySelector(focusAt);
       el?.focus();
-      if (caret !== undefined && el?.setSelectionRange) el.setSelectionRange(caret, caret);
+      if (typeof caret === "number" && el?.setSelectionRange) el.setSelectionRange(caret, caret);
     }
   }
 
@@ -696,7 +730,9 @@ class DockerAppsPanel extends HTMLElement {
     // the main actions with their names (hidden on narrow screens)
     const act = (action, name, text) =>
       `<button class="act" data-action="${action}" ${data} ${busy ? "disabled" : ""} title="${esc(t(text))}" aria-label="${esc(t(text))}">${icon(name)}<span class="label">${esc(t(text))}</span></button>`;
-    const power = cls === "off" || (cls === "bad" && !app.containers.some((c) => c.state === "running"))
+    // a container in a restart loop counts as running: Stop ends the loop
+    const up = (c) => c.state === "running" || c.state === "restarting";
+    const power = cls === "off" || (cls === "bad" && !app.containers.some(up))
       ? act("start", "play", "Start")
       : act("stop", "stop", "Stop");
     const actions = `
@@ -845,7 +881,7 @@ class DockerAppsPanel extends HTMLElement {
     const repo = this._store.repositories.find((r) => r.id === app.repo_id);
     const appIcon = app.icon ? `<img class="app-icon" loading="lazy" src="${esc(app.icon)}" alt="">` : `<div class="app-icon">${icon("package-variant")}</div>`;
     let action = `<button class="btn primary" data-action="install" data-store="${esc(app.id)}">${t("Install")}</button>`;
-    if (app.installed) action = `<span class="chip ok" title="${esc(app.installed)}">${icon("check")}${t("Installed")}</span>`;
+    if (app.installed) action = `<span class="chip ok" title="${esc(app.installed)}">${icon("check")}${t("Installed|app")}</span>`;
     else if (app.installing) action = `<span class="chip busy">${icon("progress-download")}${t("Installing…")}</span>`;
     else if (!app.supported) action = `<span class="chip off">${esc(t("Not for {arch}", { arch: this._state?.host?.arch || t("this CPU") }))}</span>`;
     else if (this._state?.read_only) action = "";
@@ -1069,16 +1105,26 @@ class DockerAppsPanel extends HTMLElement {
           this._renderMain();
           let removed = 0;
           let space = 0;
+          let failure = null;
           try {
             for (const pruneKind of kinds) {
-              const result = await this._call("prune", { kind: pruneKind }, true);
-              removed += result?.removed ?? 0;
-              space += result?.space_reclaimed ?? 0;
+              try {
+                // not _call: one message at the end tells what happened
+                const answer = await this._hass.callService(DOMAIN, "prune", { kind: pruneKind }, undefined, false, true);
+                const result = answer?.response;
+                removed += result?.removed ?? 0;
+                space += result?.space_reclaimed ?? 0;
+              } catch (err) {
+                // what was removed before stays removed: say so, and what failed
+                failure = err;
+                break;
+              }
             }
-            this._toast(t("Removed {n} items, freed {size}", { n: removed, size: bytes(space) }));
           } finally {
             this._pruning = false;
           }
+          const summary = t("Removed {n} items, freed {size}", { n: removed, size: bytes(space) });
+          this._toast(failure ? `${summary}. ${failure.message || failure}` : summary);
           break;
         }
         case "install":
@@ -1116,9 +1162,19 @@ class DockerAppsPanel extends HTMLElement {
   // the app's update entity, by its translation key: entities the app declares
   // are on the same device
   _entity(app, domain) {
-    return Object.values(this._hass.entities).find(
-      (e) => e.device_id === app.device_id && e.entity_id.startsWith(`${domain}.`) && e.translation_key === domain,
-    );
+    // indexed once per registry version: a render asks for each app, and
+    // Home Assistant can have thousands of entities
+    const entities = this._hass.entities;
+    if (this._entityIndexOf !== entities) {
+      this._entityIndexOf = entities;
+      this._entityIndex = new Map();
+      for (const e of Object.values(entities)) {
+        if (e.device_id && e.translation_key && e.entity_id.startsWith(`${e.translation_key}.`)) {
+          this._entityIndex.set(`${e.device_id}|${e.translation_key}`, e);
+        }
+      }
+    }
+    return this._entityIndex.get(`${app.device_id}|${domain}`);
   }
 
   async _callEntity(domain, service, app, extra = {}) {
@@ -1349,19 +1405,26 @@ class DockerAppsPanel extends HTMLElement {
     };
   }
 
-  // a question in the open dialog; resolves true on Yes
+  // a question in the open dialog; resolves true on Yes. One at a time: a second
+  // click on Save answers No to the question still open
   _confirmInline(dialog, text) {
+    this._pendingConfirm?.(false);
     const box = document.createElement("div");
     box.className = "banner error";
     box.innerHTML = `${icon("alert-circle-outline")}<div class="grow text">${text}</div>
       <button class="btn" data-confirm="no">${t("No")}</button><button class="btn primary danger" data-confirm="yes">${t("Yes")}</button>`;
     dialog.querySelector(".body").append(box);
+    box.scrollIntoView({ block: "nearest" });
     return new Promise((resolve) => {
-      box.onclick = (ev) => {
-        const answer = ev.target.closest("[data-confirm]")?.dataset.confirm;
-        if (!answer) return;
+      const answer = (yes) => {
         box.remove();
-        resolve(answer === "yes");
+        this._pendingConfirm = null;
+        resolve(yes);
+      };
+      this._pendingConfirm = answer;
+      box.onclick = (ev) => {
+        const choice = ev.target.closest("[data-confirm]")?.dataset.confirm;
+        if (choice) answer(choice === "yes");
       };
     });
   }
@@ -1627,9 +1690,13 @@ class DockerAppsPanel extends HTMLElement {
       }
       if (r === "add") addTyped();
       if (r !== "save") return;
-      // a folder filled in but not added yet is saved too, not dropped
-      if ($("#source").value.trim() || $("#target").value.trim()) {
-        if (!addTyped()) return;
+      // a folder filled in but not added is not saved: the user decides
+      const typed = $("#source").value.trim() || $("#target").value.trim();
+      if (typed) {
+        const question = t("{folder} is filled in but not added. Save without it?", { folder: `<code>${esc(typed)}</code>` });
+        if (!(await this._confirmInline(dialog, question))) return;
+        $("#source").value = "";
+        $("#target").value = "";
       }
       const before = JSON.parse(original);
       const changed = names.filter((name) => JSON.stringify(rows[name]) !== JSON.stringify(before[name]));

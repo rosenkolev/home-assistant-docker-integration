@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -34,6 +35,9 @@ FORWARDED_EVENTS = {
     "health_status: healthy",
     "health_status: unhealthy",
 }
+# how a container ends when stopped on purpose (Ctrl+C, docker stop, kill)
+NORMAL_EXIT_CODES = (0, 130, 137, 143)
+LOG_READS = 4  # log reads at a time, after a start with many stopped containers
 # a log line that says why a container stopped
 ERROR_LINE = re.compile(r"\b(error|fatal|panic|exception|failed|denied)\b", re.I)
 
@@ -77,7 +81,13 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
     async def _async_update_data(self) -> DockerData:
         try:
             data = await self.client.async_fetch()
-            missing = [c for c in data.containers.values() if c.id not in self._details]
+            # details read while the container changed, or whose event was missed,
+            # no longer match the state in the list: read them again
+            missing = [
+                c
+                for c in data.containers.values()
+                if self._details.get(c.id, {}).get("state") != c.state
+            ]
             inspects = await asyncio.gather(
                 *(self.client.async_container_inspect(c.id) for c in missing),
                 return_exceptions=True,
@@ -86,15 +96,26 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
             raise UpdateFailed(f"Docker is not reachable: {err}") from err
         for container, inspect in zip(missing, inspects, strict=True):
             if isinstance(inspect, dict):
-                self._details[container.id] = inspect_details(inspect)
+                self._details[container.id] = {
+                    **inspect_details(inspect),
+                    "state": container.state,
+                }
+            else:
+                self._details.pop(container.id, None)
         await self._async_last_logs(
-            [c for c in missing if self._details.get(c.id, {}).get("exit_code")]
+            [
+                c
+                for c in missing
+                if self._details.get(c.id, {}).get("exit_code")
+                not in (None, *NORMAL_EXIT_CODES)
+            ]
         )
         ids = {c.id for c in data.containers.values()}
         self._details = {k: v for k, v in self._details.items() if k in ids}
         for container in data.containers.values():
             for name, value in self._details.get(container.id, {}).items():
-                setattr(container, name, value)
+                if name != "state":
+                    setattr(container, name, value)
         return data
 
     async def _async_last_logs(self, failed: list) -> None:
@@ -102,12 +123,17 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
         card: the last log line that reads like an error, else the last line.
         Read once per stop (the details are dropped when the container changes)."""
 
+        limit = asyncio.Semaphore(LOG_READS)
+
         async def last(container) -> str | None:
             try:
-                text = await self.client.async_container_logs(
-                    container.id, tail=20, tty=self._details[container.id]["tty"]
-                )
-            except DockerError:
+                async with limit:
+                    text = await self.client.async_container_logs(
+                        container.id, tail=20, tty=self._details[container.id]["tty"]
+                    )
+            except (DockerError, aiohttp.ClientError, TimeoutError) as err:
+                # the reason is a help, not worth failing the refresh for
+                _LOGGER.debug("No log of %s: %s", container.name, err)
                 return None
             lines = [line.strip() for line in text.splitlines() if line.strip()]
             errors = [line for line in lines if ERROR_LINE.search(line)]
@@ -122,6 +148,8 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
         """Listen to Docker events forever, reconnecting with a back-off."""
         delay = 5
         while True:
+            # events were missed while the stream was down: read details again
+            self._details.clear()
             try:
                 async for event in self.client.async_events({"type": ["container"]}):
                     delay = 5
