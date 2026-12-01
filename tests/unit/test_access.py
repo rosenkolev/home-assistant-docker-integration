@@ -1,6 +1,6 @@
 # cspell:words seccomp
 
-from custom_components.docker_apps._access import host_access
+from custom_components.docker_apps._access import approved_ports, host_access
 
 APP = "/srv/apps/demo"
 DATA = "/srv/data"
@@ -28,6 +28,25 @@ def test__own_folders_ports_and_time_zone_are_no_access():
         )
         == []
     )
+
+
+def test__entity_ports_the_app_doesnt_publish_are_access():
+    compose = {
+        "x-docker-apps": {
+            "http": {"poll": "/state", "port": 8080},
+            "entities": {
+                "a": {"platform": "button", "press": {"path": "/a", "port": 2375}},
+                "b": {"platform": "sensor", "value": "x"},
+            },
+        },
+        "services": {"app": {"image": "demo", "ports": ["8080:80"]}},
+    }
+    found = host_access(compose, APP, DATA)
+    # 8080 is the app's own port; 2375 is something else on the host
+    assert found == [
+        "Home Assistant calls port 2375 on the host for the app's entities"
+    ]
+    assert approved_ports([*found, "Host network"]) == {2375}
 
 
 def test__each_kind_of_host_access_is_named():

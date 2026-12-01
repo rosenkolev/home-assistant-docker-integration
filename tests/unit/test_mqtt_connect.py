@@ -64,6 +64,18 @@ async def test__install_connects_the_app_to_the_broker(manager, tmp_path):  # no
     assert "MQTT_HOST=192.168.0.5" in container["Config"]["Env"]
 
 
+async def test__the_users_broker_wins(manager, tmp_path):  # noqa: F811
+    with_broker(manager.hass, {"broker": "192.168.0.5", "password": "ha"})
+    data = await manager.client.async_fetch()
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(SPEAKER, "repo"),
+        data=data,
+        values={"MQTT_HOST": "10.0.0.9"},
+    )
+    env = (tmp_path / "apps" / "speaker" / ".env").read_text("utf-8")
+    assert "MQTT_HOST=10.0.0.9" in env
+
+
 async def test__a_wrong_mqtt_service_is_left_out(manager, tmp_path):  # noqa: F811
     with_broker(manager.hass, {"broker": "192.168.0.5"})
     text = SPEAKER.replace("mqtt: true", "mqtt: {service: speaker-ui}")

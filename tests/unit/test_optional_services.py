@@ -66,6 +66,26 @@ async def test__an_update_keeps_a_service_the_user_turned_on(manager):  # noqa: 
     assert "preview" in services_of(manager)
 
 
+async def test__an_update_doesnt_turn_off_a_service_the_app_had(manager):  # noqa: F811
+    # version 1: worker is required; version 2 makes it optional and off
+    first = COMPOSE + "  worker:\n    image: worker:1\n"
+    second = first.replace(
+        "    image: worker:1\n",
+        "    image: worker:1\n    x-docker-apps: {optional: true, enabled: false}\n",
+    )
+    data = await manager.client.async_fetch()
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(first, "repo"), data=data
+    )
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(second, "repo"),
+        app_key="notes",
+        is_update=True,
+        data=await manager.client.async_fetch(),
+    )
+    assert "worker" in services_of(manager)
+
+
 async def test__settings_leave_profile_services_started_by_hand(manager):  # noqa: F811
     await install(manager)
     data = await manager.client.async_fetch()

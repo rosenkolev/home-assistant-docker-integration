@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import time
 from pathlib import PurePosixPath
 
 
@@ -119,8 +120,21 @@ def write_text(
         os.chmod(tmp, 0o660 if owned else 0o600)
     else:
         os.chmod(tmp, 0o664 if owned else 0o644)
-    os.replace(tmp, path)
+    _replace(tmp, path)
     sync_folder(folder)
+
+
+def _replace(tmp: str, path: str) -> None:
+    """os.replace; on Windows a file another thread reads can't be replaced for a
+    moment, so it is tried a few times (Linux replaces open files)."""
+    for attempt in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 9:
+                raise
+            time.sleep(0.05)
 
 
 def sync_folder(folder: str) -> None:

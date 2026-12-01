@@ -190,8 +190,8 @@ def mqtt_values(hass: HomeAssistant, mqtt: dict[str, str] | None) -> dict[str, s
 
 
 def requirement_met(inspect: dict, healthy: bool) -> bool:
-    """A container of a required app is up, or a one-off (no restart policy) that
-    finished well."""
+    """A container of a required app is up, or a one-off that finished well (an
+    init or migration container: no restart policy, or on-failure)."""
     state = inspect.get("State") or {}
     if not state.get("Running"):
         policy = ((inspect.get("HostConfig") or {}).get("RestartPolicy") or {}).get(
@@ -200,10 +200,41 @@ def requirement_met(inspect: dict, healthy: bool) -> bool:
         return (
             state.get("Status") == "exited"
             and state.get("ExitCode") == 0
-            and policy in (None, "", "no")
+            and policy in (None, "", "no", "on-failure")
         )
     health = (state.get("Health") or {}).get("Status")
     return not healthy or health in (None, "healthy")
+
+
+def app_ready(inspects: list[dict], healthy: bool) -> bool:
+    """Running, apart from one-off containers that finished well; a stopped app is
+    not ready even when its containers stopped with code 0."""
+    return any((i.get("State") or {}).get("Running") for i in inspects) and all(
+        requirement_met(i, healthy) for i in inspects
+    )
+
+
+def service_list(model: ComposeModel) -> list[dict]:
+    """Each service: what the app says about it, whether it can be turned off,
+    whether it is on, and which services that are always on need it."""
+    services = model.definition.services
+    specs = {**model.services, **model.inactive}
+    return [
+        {
+            "name": name,
+            "image": spec.get("image"),
+            "description": services[name].description,
+            "optional": services[name].optional,
+            "on": name in model.services,
+            "needed_by": sorted(
+                other
+                for other, other_spec in model.services.items()
+                if name in depends_on(other_spec) and not services[other].optional
+            ),
+        }
+        for name, spec in specs.items()
+        if name in services
+    ]
 
 
 def default_choices(definition: AppDefinition) -> dict[str, bool]:
@@ -559,6 +590,7 @@ class AppManager:
         self.definitions: dict[str, AppDefinition] = {}
         self._definition_times: dict[str, tuple] = {}
         self._definitions_lock = asyncio.Lock()
+        self._definitions_again: DockerData | None = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._volumes_cache: tuple[list[dict], float] | None = None
         # runs a background task of the config entry (a reload stops it)
@@ -665,47 +697,57 @@ class AppManager:
     async def async_refresh_definitions(self, data: DockerData) -> bool:
         """Read the definitions of apps whose compose files changed; True when any
         definition changed. Files are only read again when they were modified. A
-        refresh asked for while one runs is skipped: Docker sends events in bursts."""
+        refresh asked for while one runs makes that one read once more when it is
+        done: Docker sends events in bursts."""
         if self._definitions_lock.locked():
+            self._definitions_again = data
             return False
+        changed = False
         async with self._definitions_lock:
-            apps = {k: a for k, a in data.apps.items() if a.config_files}
+            while data is not None:
+                self._definitions_again = None
+                changed |= await self._async_read_definitions(data)
+                data = self._definitions_again
+        return changed
 
-            def times() -> dict[str, tuple]:
-                result = {}
-                for key, app in apps.items():
-                    files = [*app.config_files, f"{app.working_dir}/.env"]
-                    stamps = []
-                    for file in files:
-                        try:
-                            stamps.append(os.stat(self.local_path(file)).st_mtime_ns)
-                        except (AppError, OSError):
-                            stamps.append(None)
-                    result[key] = tuple(stamps)
-                return result
+    async def _async_read_definitions(self, data: DockerData) -> bool:
+        apps = {k: a for k, a in data.apps.items() if a.config_files}
 
-            current = await self.hass.async_add_executor_job(times)
-            changed = set(self.definitions) - set(apps)
-            for key in changed:
-                self.definitions.pop(key, None)
-                self._definition_times.pop(key, None)
-            for key, stamp in current.items():
-                if self._definition_times.get(key) == stamp:
-                    continue
-                try:
-                    definition = (await self.async_load_model(apps[key])).definition
-                except (AppError, ComposeError, OSError) as err:
-                    # a file read while it is written: the last good definition
-                    # stays (its entities too), and it is read again next time
-                    _LOGGER.debug("%s: compose files not readable: %s", key, err)
-                    continue
-                self._definition_times[key] = stamp
-                if definition != self.definitions.get(key):
-                    self.definitions[key] = definition
-                    changed.add(key)
-                    for problem in definition.problems:
-                        _LOGGER.warning("%s: x-docker-apps %s", key, problem)
-            return bool(changed)
+        def times() -> dict[str, tuple]:
+            result = {}
+            for key, app in apps.items():
+                stamps = []
+                for file in [*app.config_files, f"{app.working_dir}/.env"]:
+                    try:
+                        stamps.append(os.stat(self.local_path(file)).st_mtime_ns)
+                    except (AppError, OSError):
+                        stamps.append(None)
+                result[key] = tuple(stamps)
+            return result
+
+        current = await self.hass.async_add_executor_job(times)
+        changed = set(self.definitions) - set(apps)
+        for key in changed:
+            self.definitions.pop(key, None)
+            self._definition_times.pop(key, None)
+        for key, stamp in current.items():
+            if self._definition_times.get(key) == stamp:
+                continue
+            try:
+                definition = (await self.async_load_model(apps[key])).definition
+            except Exception as err:  # noqa: BLE001
+                # any app's files, also ones the user wrote by hand (a .env that
+                # is not UTF-8): the last good definition stays, its entities
+                # too, and the files are read again next time
+                _LOGGER.debug("%s: compose files not readable: %s", key, err)
+                continue
+            self._definition_times[key] = stamp
+            if definition != self.definitions.get(key):
+                self.definitions[key] = definition
+                changed.add(key)
+                for problem in definition.problems:
+                    _LOGGER.warning("%s: x-docker-apps %s", key, problem)
+        return bool(changed)
 
     def add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         self._listeners.append(listener)
@@ -1182,7 +1224,7 @@ class AppManager:
         if app.config_files:
             try:
                 model = await self.async_load_model(app)
-            except (AppError, ComposeError, OSError) as err:
+            except Exception as err:  # noqa: BLE001
                 # an app whose files can't be read still starts, just in no order
                 _LOGGER.debug("%s starts unordered: %s", app_key, err)
         if model is not None:
@@ -1244,11 +1286,21 @@ class AppManager:
                 raise AppError(
                     f"{' → '.join((*chain, target))}: apps can't require each other"
                 )
-            if not any(c.running for c in data.app_containers(target)):
+            # also a partly running app is started: start leaves running ones be
+            if not await self._async_app_ready(target, False, data):
                 if not requirement.start:
                     raise AppError(f"{app_key} requires {target}: start it first")
                 await self._async_start_app(target, data, chain)
             await self._async_wait_app(app_key, target, requirement, data)
+
+    async def _async_app_ready(
+        self, app_key: str, healthy: bool, data: DockerData
+    ) -> bool:
+        inspects = [
+            await self.client.async_container_inspect(c.id)
+            for c in data.app_containers(app_key)
+        ]
+        return app_ready(inspects, healthy)
 
     @asynccontextmanager
     async def _waiting(self, app_key: str, what: str):
@@ -1281,7 +1333,7 @@ class AppManager:
                     for i in inspects
                 ):
                     raise AppError(f"{target}, required by {app_key}, is unhealthy")
-                if all(requirement_met(i, healthy) for i in inspects):
+                if app_ready(inspects, healthy):
                     return
                 if loop.time() > deadline:
                     raise AppError(
@@ -1965,40 +2017,55 @@ class AppManager:
         set them in the override already. A broker on Home Assistant's own host is
         reached by an app on a bridge network at host.docker.internal."""
         mqtt = definition.mqtt
-        if not mqtt or not mqtt_values(self.hass, mqtt):
+        broker = mqtt_values(self.hass, mqtt)
+        if not broker:
             if mqtt:
                 _LOGGER.warning(
                     "%s wants MQTT, but the MQTT integration is not set up",
                     definition.info.get("title") or path,
                 )
             return
-        override = load_yaml(await self._read(path) or "") or {}
-        services = override["services"] = override.get("services") or {}
         service = mqtt.get("service") or main or next(iter(definition.services), None)
         if service not in definition.services:
             # a name the app gets wrong would add a service with no image
             _LOGGER.warning("MQTT: service %s not found in the app", service)
             return
-        spec = services[service] = services.get(service) or {}
-        environment = as_mapping(spec.get("environment"))
         names = {k: v for k, v in mqtt.items() if k != "service"}
-        if all(name in environment for name in names.values()):
-            return
-        for name in names.values():
-            environment.setdefault(name, f"${{{name}}}")
-        spec["environment"] = environment
-        host = mqtt_values(self.hass, mqtt).get(names["host"])
-        if host == HOST_GATEWAY:
-            hosts = spec.get("extra_hosts") or []
-            if f"{HOST_GATEWAY}:host-gateway" not in hosts:
-                spec["extra_hosts"] = [*hosts, f"{HOST_GATEWAY}:host-gateway"]
-        await self._write(
-            path,
-            OVERRIDE_HEADER
-            + yaml.dump(
-                override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
-            ),
-        )
+
+        def edit(override: dict) -> bool:
+            services = override["services"] = override.get("services") or {}
+            spec = services[service] = services.get(service) or {}
+            environment = as_mapping(spec.get("environment"))
+            if all(name in environment for name in names.values()):
+                return False
+            for name in names.values():
+                environment.setdefault(name, f"${{{name}}}")
+            spec["environment"] = environment
+            if broker[names["host"]] == HOST_GATEWAY:
+                hosts = spec.get("extra_hosts") or []
+                if f"{HOST_GATEWAY}:host-gateway" not in hosts:
+                    spec["extra_hosts"] = [*hosts, f"{HOST_GATEWAY}:host-gateway"]
+            return True
+
+        await self._async_edit_override_file(path, edit)
+
+    async def _async_edit_override_file(
+        self, path: str, edit: Callable[[dict], bool]
+    ) -> None:
+        """Read, change and write compose.override.yaml, without bringing the app
+        up; `edit` returns whether it changed anything. Parsing YAML takes a
+        while: not in the loop."""
+
+        def run() -> None:
+            local = self.local_path(path)
+            override = load_yaml(read_text(local) or "") or {}
+            if edit(override):
+                content = OVERRIDE_HEADER + yaml.dump(
+                    override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
+                )
+                write_text(local, content, is_private(path), self.owner)
+
+        await self.hass.async_add_executor_job(run)
 
     # --- optional services ---
 
@@ -2008,59 +2075,32 @@ class AppManager:
         definition: AppDefinition,
         wanted: dict[str, bool] | None,
         is_update: bool,
+        installed: set[str],
     ) -> None:
         """Optional services on install: the user's choice, else the app's default.
-        An update keeps the choices; an optional service new in it starts off when
-        that is its default."""
-        override = load_yaml(await self._read(path) or "") or {}
-        chosen = {
-            name
-            for name, spec in (override.get("services") or {}).items()
-            if "profiles" in (spec or {})
-        }
+        An update keeps the state of the services it had; an optional service new
+        in it starts off when that is its default."""
         services = definition.services
         if is_update:
             plan = {
                 name: False
                 for name, on in default_choices(definition).items()
-                if not on and not services[name].profiles and name not in chosen
+                if not on and not services[name].profiles and name not in installed
             }
         else:
             plan = {**default_choices(definition), **(wanted or {})}
         if not plan:
             return
-        for name, on in plan.items():
-            choose_service(override, name, on, services[name].profiles)
-        await self._write(
-            path,
-            OVERRIDE_HEADER
-            + yaml.dump(
-                override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
-            ),
-        )
+
+        def edit(override: dict) -> bool:
+            for name, on in plan.items():
+                choose_service(override, name, on, services[name].profiles)
+            return True
+
+        await self._async_edit_override_file(path, edit)
 
     async def async_services(self, app: AppInfo) -> list[dict]:
-        """Each service: what the app says about it, whether it can be turned off,
-        whether it is on, and which services that are always on need it."""
-        model = await self.async_load_model(app)
-        services = model.definition.services
-        specs = {**model.services, **model.inactive}
-        return [
-            {
-                "name": name,
-                "image": spec.get("image"),
-                "description": services[name].description,
-                "optional": services[name].optional,
-                "on": name in model.services,
-                "needed_by": sorted(
-                    other
-                    for other, other_spec in model.services.items()
-                    if name in depends_on(other_spec) and not services[other].optional
-                ),
-            }
-            for name, spec in specs.items()
-            if name in services
-        ]
+        return service_list(await self.async_load_model(app))
 
     async def async_set_services(
         self, app: AppInfo, wanted: dict[str, bool], data: DockerData
@@ -2169,8 +2209,12 @@ class AppManager:
                 **(earlier or {}),
                 **(values or {}),
             }
-            mqtt = parse_definition(safe_load(store_app.compose)).mqtt
-            values.update(mqtt_values(self.hass, mqtt))
+            # the same in the rendered compose file: rendering keeps x-docker-apps
+            definition = await self.hass.async_add_executor_job(
+                lambda: parse_definition(safe_load(store_app.compose))
+            )
+            # Home Assistant's broker fills in what the user didn't set
+            values = {**mqtt_values(self.hass, definition.mqtt), **values}
             if not is_update and (
                 missing := [
                     v.label or v.key
@@ -2202,7 +2246,6 @@ class AppManager:
             compose, env, access, wanted = await self.hass.async_add_executor_job(
                 prepare
             )
-            definition = parse_definition(safe_load(compose))
             check_choices(
                 {n: {"optional": s.optional} for n, s in definition.services.items()},
                 services or {},
@@ -2240,6 +2283,12 @@ class AppManager:
                 self.installing[app_key] = store_app.id
             # the update adds to it (new optional services, MQTT): put back on undo
             original_override = await self._read(override_path) if backup else None
+            # services of the installed package: their state is the user's
+            installed_services = (
+                set(parse_services(await self._read(compose_path) or ""))
+                if is_update
+                else set()
+            )
             try:
                 # first, so a folder left by a crash is known as ours
                 await self._write(
@@ -2254,7 +2303,7 @@ class AppManager:
                         override_path, f"{OVERRIDE_HEADER}services: {{}}\n"
                     )
                 await self._async_store_choices(
-                    override_path, definition, services, is_update
+                    override_path, definition, services, is_update, installed_services
                 )
                 await self._async_connect_mqtt(
                     override_path, definition, store_app.main_service

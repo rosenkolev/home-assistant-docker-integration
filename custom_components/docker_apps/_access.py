@@ -9,8 +9,44 @@ until the user allows it.
 from __future__ import annotations
 
 import posixpath
+import re
 
-from ._compose import is_bind_source, split_volume
+from ._compose import is_bind_source, parse_ports, split_volume
+from ._definition import parse_definition
+
+# a port of the host the app's entities call, not one the app publishes
+PORT_ACCESS = "Home Assistant calls port {port} on the host for the app's entities"
+_PORT_ACCESS = re.compile(r"^Home Assistant calls port (\d+) on the host")
+
+
+def approved_ports(access: list[str]) -> set[int]:
+    """The ports allowed by the user, from the access list of an install."""
+    return {int(m[1]) for a in access if (m := _PORT_ACCESS.match(a))}
+
+
+def published(compose: dict) -> set[int]:
+    """Host ports the services of a compose file publish."""
+    ports = set()
+    for service in (compose.get("services") or {}).values():
+        if not isinstance(service, dict):
+            continue
+        try:
+            bindings = parse_ports(_list(service.get("ports")))[1]
+        except (KeyError, ValueError, TypeError):
+            continue
+        for binding in bindings.values():
+            ports.update(
+                int(b["HostPort"]) for b in binding if str(b["HostPort"]).isdigit()
+            )
+    return ports
+
+
+def _entity_ports(found: set[str], compose: dict) -> None:
+    """Ports of the host the app's entities call that the app doesn't publish."""
+    own = published(compose)
+    for port in sorted(parse_definition(compose).ports() - own):
+        found.add(PORT_ACCESS.format(port=port))
+
 
 # host files an app may read without it being access worth a question
 HARMLESS = ("/etc/localtime", "/etc/timezone", "/usr/share/zoneinfo")
@@ -85,6 +121,7 @@ def host_access(compose: dict, app_dir: str, data_root: str) -> list[str]:
     services = compose.get("services") or {}
     _volumes(found, compose, app_dir, data_root)
     _files(found, compose, app_dir, data_root)
+    _entity_ports(found, compose)
     for service in services.values():
         if not isinstance(service, dict):
             continue

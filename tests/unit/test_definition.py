@@ -118,6 +118,14 @@ def test__a_short_interval_gets_a_shorter_timeout():
     assert parse_definition(data).http is None  # not shorter than the interval
 
 
+def test__ports_lists_the_ports_entities_call():
+    definition = parse_definition(yaml.safe_load(SPEAKER))
+    assert definition.ports() == {8780}
+    data = yaml.safe_load(SPEAKER)
+    data["x-docker-apps"]["entities"]["pair"]["press"]["port"] = 9000
+    assert parse_definition(data).ports() == {8780, 9000}
+
+
 def test__duration():
     assert duration(30) == 30
     assert duration("5m") == 300

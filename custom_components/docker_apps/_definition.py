@@ -64,9 +64,12 @@ def _env_name(value: Any) -> str:
 
 
 _TEXT = vol.All(vol.Coerce(str), vol.Length(max=MAX_STATE))
+_PORT = vol.All(vol.Coerce(int), vol.Range(1, 65535))
 _COMMAND = vol.Schema(
     {
         vol.Required("path"): _path,
+        # another port of the app than http.port (an own API, for example)
+        vol.Optional("port"): _PORT,
         vol.Optional("method", default="POST"): vol.All(
             vol.Upper, vol.In(("GET", "POST", "PUT", "PATCH", "DELETE"))
         ),
@@ -132,7 +135,7 @@ _HTTP = vol.All(
     vol.Schema(
         {
             vol.Optional("poll"): _path,
-            vol.Optional("port"): vol.All(vol.Coerce(int), vol.Range(1, 65535)),
+            vol.Optional("port"): _PORT,
             vol.Optional("interval", default=30): vol.All(
                 duration, vol.Range(min=MIN_INTERVAL)
             ),
@@ -185,6 +188,7 @@ _SERVICE = vol.Schema(
 @dataclass
 class Command:
     path: str
+    port: int | None = None
     method: str = "POST"
     body: Any = None
 
@@ -230,7 +234,9 @@ class ServiceDefinition:
     description: str = ""
     optional: bool = False
     enabled: bool = True
-    profiles: bool = False  # off by a compose profile
+    # has compose profiles: off unless one is turned on (by the app, or turned off
+    # by the user)
+    profiles: bool = False
 
 
 @dataclass
@@ -243,8 +249,22 @@ class AppDefinition:
     entities: dict[str, EntityDefinition] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
-    def optional_services(self) -> dict[str, ServiceDefinition]:
-        return {k: s for k, s in self.services.items() if s.optional}
+    def ports(self) -> set[int]:
+        """The ports its entities call, other than the app's web port."""
+        commands = [
+            c
+            for e in self.entities.values()
+            for c in (e.press, e.set, e.turn_on, e.turn_off)
+            if c is not None
+        ]
+        return {
+            port
+            for port in (
+                self.http.port if self.http else None,
+                *(c.port for c in commands),
+            )
+            if port
+        }
 
 
 def localized(value: Any, locale: str = "en_US") -> str:

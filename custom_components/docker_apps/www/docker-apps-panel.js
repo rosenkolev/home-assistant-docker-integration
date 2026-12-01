@@ -844,16 +844,14 @@ class DockerAppsPanel extends HTMLElement {
           if (version) await this._callEntity("update", "install", appInfo, { version });
           break;
         }
-        // through the app's entities: what it requires starts first, its services in order
+        // what the app requires starts first, then its services in order
         case "restart":
-          await this._callEntity("button", "press", appInfo);
-          break;
         case "start":
-          await this._callEntity("switch", "turn_on", appInfo);
+          await this._ws("app/action", { app, action });
           break;
         case "stop":
           if (!(await this._confirm(`Stop ${appInfo.name}?`, `All containers of the app stop.${requiredBy(appInfo)}`, "Stop"))) break;
-          await this._callEntity("switch", "turn_off", appInfo);
+          await this._ws("app/action", { app, action });
           break;
         case "recreate":
           if (await this._confirm(`Recreate ${appInfo.name}?`, "All containers are created again from the compose files. Data in volumes stays.", "Recreate")) {
@@ -970,12 +968,11 @@ class DockerAppsPanel extends HTMLElement {
     return !skipped || skipped !== app.update.latest;
   }
 
-  // the app's own entity of a domain, by its translation key: entities the app
-  // declares are on the same device
+  // the app's update entity, by its translation key: entities the app declares
+  // are on the same device
   _entity(app, domain) {
-    const key = { switch: "power", button: "restart", update: "update", sensor: "status" }[domain];
     return Object.values(this._hass.entities).find(
-      (e) => e.device_id === app.device_id && e.entity_id.startsWith(`${domain}.`) && e.translation_key === key,
+      (e) => e.device_id === app.device_id && e.entity_id.startsWith(`${domain}.`) && e.translation_key === domain,
     );
   }
 

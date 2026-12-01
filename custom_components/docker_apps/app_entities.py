@@ -43,6 +43,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
+from ._access import approved_ports
 from ._definition import (
     MAX_STATE,
     AppDefinition,
@@ -74,8 +75,6 @@ def is_on(value: Any) -> bool | None:
         return None
     if isinstance(value, str):
         return value.strip().lower() not in FALSE_TEXTS
-    if isinstance(value, (list, dict)):
-        return bool(value)
     return bool(value)
 
 
@@ -130,27 +129,49 @@ class AppHttp:
             c.running for c in self.runtime.docker.data.app_containers(self.app_key)
         )
 
-    def base_url(self) -> str:
-        """The app's web port on the Docker host, as Home Assistant reaches it."""
+    def allowed_ports(self) -> set[int] | None:
+        """The host ports the app's entities may call: the ports its containers
+        publish, and for a store app the ones the user allowed on install; None
+        (any) for an app the user wrote."""
+        store = self.runtime.manager.get(self.app_key).store
+        if not store:
+            return None
+        own = {
+            int(host)
+            for c in self.runtime.docker.data.app_containers(self.app_key)
+            for mapping in c.ports
+            if (host := mapping.split(":", 1)[0]).isdigit()
+        }
+        return own | approved_ports(store.get("access") or [])
+
+    def url(self, command: Command) -> str:
+        """The address of a command on the Docker host, as Home Assistant reaches
+        it: its own port, else `http.port`, else the app's web port."""
         http = self.definition.http
         app = self.runtime.docker.data.apps.get(self.app_key)
         web = app_web(self.runtime, app) if app else None
-        port = (http.port if http else None) or (web[0] if web else None)
+        port = command.port or (http.port if http else None) or (web and int(web[0]))
         if not port:
-            raise HomeAssistantError(f"{self.app_key} has no web port to call")
-        return f"http://{docker_host(self.runtime)}:{port}"
+            raise HomeAssistantError(f"{self.app_key} has no port to call")
+        allowed = self.allowed_ports()
+        if allowed is not None and port not in allowed:
+            # the app doesn't publish it and the user didn't allow it on install
+            raise HomeAssistantError(
+                f"{self.app_key} may not call port {port}: allow it with the app's "
+                "host access (install or update)"
+            )
+        return f"http://{docker_host(self.runtime)}:{port}{command.path}"
 
     async def async_request(self, command: Command, value: Any = None) -> Any:
         timeout = self.definition.http.timeout if self.definition.http else 10
-        body = render_body(command.body, value)
         session = async_get_clientsession(self.hass)
         try:
             async with (
                 asyncio.timeout(timeout),
                 session.request(
                     command.method,
-                    self.base_url() + command.path,
-                    json=body if body is not None else None,
+                    self.url(command),
+                    json=render_body(command.body, value),
                     allow_redirects=False,
                 ) as resp,
             ):
@@ -253,6 +274,9 @@ class AppEntities:
         """Match the entities to the definitions of the installed apps."""
         runtime = self.entry.runtime_data
         wanted: dict[str, tuple[str, EntityDefinition]] = {}
+        # also the ones left out for now (read-only, a class that doesn't fit):
+        # their registry entries stay, with the user's names and areas
+        declared: dict[str, str] = {}  # unique id: platform
         for app_key, definition in runtime.manager.definitions.items():
             http = self.apps.get(app_key)
             if definition.entities and http is None:
@@ -266,6 +290,7 @@ class AppEntities:
                     self.hass, http.coordinator.async_refresh(), f"{DOMAIN} poll"
                 )
             for key, entity in definition.entities.items():
+                declared[unique_id(self.entry.entry_id, app_key, key)] = entity.platform
                 if runtime.read_only and Platform(entity.platform) in COMMAND_PLATFORMS:
                     continue
                 if problem := check_entity(entity):
@@ -289,16 +314,17 @@ class AppEntities:
                     entity.async_write_ha_state()
                 continue
             self._added.pop(uid)
-            if app_key not in known:
-                # the app is gone for now (recreated, or removed: then its device
-                # goes with its entities): kept in the registry with the user's
-                # names and areas, for when it comes back
-                if entity.hass is not None:
-                    self.hass.async_create_task(entity.async_remove())
-            elif entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
+            if app_key in known and declared.get(uid) != old.platform:
                 # its key is gone, or it is on another platform now (added below)
-                registry.async_remove(entity_id)
-        self._remove_orphans(registry, set(wanted), set(known))
+                if entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
+                    registry.async_remove(entity_id)
+            elif entity.hass is not None:
+                # left out for now (the app is gone for a moment, read-only, a
+                # class that doesn't fit): kept in the registry with the user's
+                # names and areas, for when it comes back. A removed app's device
+                # goes with its entities.
+                self.hass.async_create_task(entity.async_remove())
+        self._remove_orphans(registry, declared, set(known))
 
         new: dict[Platform, list[Entity]] = {}
         for uid, (app_key, entity_def) in wanted.items():
@@ -312,11 +338,12 @@ class AppEntities:
             self._adders[platform](entities)
 
     def _remove_orphans(
-        self, registry: er.EntityRegistry, wanted: set[str], apps: set[str]
+        self, registry: er.EntityRegistry, declared: dict[str, str], apps: set[str]
     ) -> None:
-        """Declared entities in the registry that their app no longer declares,
-        also ones left while Home Assistant was stopped. Only apps whose files were
-        read count: one not read yet keeps its entities."""
+        """Declared entities in the registry that their app no longer declares (or
+        declares on another platform), also ones left while Home Assistant was
+        stopped. Only apps whose files were read count: one not read yet keeps
+        its entities."""
         if len(self._adders) < len(ENTITY_CLASSES):
             return  # not every platform is set up yet
         prefixes = tuple(unique_id(self.entry.entry_id, app, "") for app in apps)
@@ -325,7 +352,7 @@ class AppEntities:
             if (
                 entry.translation_key is None
                 and entry.unique_id.startswith(prefixes)
-                and entry.unique_id not in wanted
+                and declared.get(entry.unique_id) != entry.domain
             ):
                 registry.async_remove(entry.entity_id)
 

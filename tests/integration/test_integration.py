@@ -394,7 +394,12 @@ async def test__declared_entities_follow_the_compose_file(hass, entry, tmp_path)
 
     async def write(text):
         compose.write_text(text, encoding="utf-8", newline="\n")
+        # a refresh of a Docker event may run (a background task, which
+        # async_block_till_done doesn't wait for): read after it, and wait for
+        # it again when it took over the reading
         await runtime.manager.async_refresh_definitions(runtime.docker.data)
+        async with runtime.manager._definitions_lock:
+            pass
         runtime.app_entities.async_sync()
         await hass.async_block_till_done()
 

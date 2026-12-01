@@ -33,6 +33,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_store_app,
         ws_store_ports,
         ws_app_about,
+        ws_app_action,
         ws_app_services,
         ws_app_environment,
         ws_app_volumes,
@@ -250,8 +251,10 @@ async def ws_store_app(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
     detail = app.as_dict(with_compose=False)
-    detail["services"] = service_notes(app.compose)
-    definition = parse_definition(safe_load(app.compose or ""))
+    # parsing YAML takes a while: not in the loop
+    detail["services"], definition = await hass.async_add_executor_job(
+        lambda: (service_notes(app.compose), parse_definition(safe_load(app.compose)))
+    )
     data = runtime.docker.data
     detail["requires"] = [
         {"app": r.app, "installed": runtime.manager.find_app(r.app, data) is not None}
@@ -336,6 +339,35 @@ def repository_page(url: str) -> str | None:
     return re.sub(
         r"^(https://github\.com/[^/]+/[^/]+)/(archive|releases)/.*$", r"\1", url
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/action",
+        vol.Required("app"): str,
+        vol.Required("action"): vol.In(("start", "stop", "restart")),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_app_action(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Start, stop or restart an app, like its switch and button: also when the
+    user disabled those entities."""
+    _, runtime = get_runtime(hass)
+    if runtime.read_only:
+        connection.send_error(msg["id"], "read_only", "Docker Apps is read-only")
+        return
+    try:
+        await runtime.manager.async_app_action(
+            msg["app"], runtime.docker.data, msg["action"]
+        )
+    except (AppError, DockerError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
+        return
+    await runtime.docker.async_refresh()
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(

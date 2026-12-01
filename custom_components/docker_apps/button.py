@@ -10,7 +10,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import DockerAppsConfigEntry
 from .entity import AppEntity, async_add_app_entities
 
-PARALLEL_UPDATES = 1
+# see switch.py: a restart can wait for the apps it requires
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(

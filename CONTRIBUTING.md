@@ -16,7 +16,9 @@ custom_components/docker_apps
   |- _compose_file.py    #-> edit image tags in compose / .env files without reformatting
   |- _registry.py        #-> container registry client (tags, digests)
   |- _versions.py        #-> "same shape" tag versions
-  |- _store.py           #-> CasaOS and Runtipi formats, normalized StoreApp, rendering
+  |- _store.py           #-> store parsers (CasaOS, Runtipi, Docker Apps), normalized StoreApp, rendering
+  |- _definition.py      #-> the x-docker-apps block: app info, optional services, requires, MQTT, entities
+  |- _access.py          #-> host access a store app asks for (shown before an install)
   |- _paths.py           #-> host path <-> Home Assistant container path mapping
   |- _selfupdate.py      #-> one-shot updater for the Home Assistant container
   |- _models.py          #-> data models
@@ -26,7 +28,8 @@ custom_components/docker_apps
   |- config_flow.py      #-> config flow, options flow, repository subentry flow
   |- services.py         #-> actions
   |- websocket.py        #-> websocket commands for the panel (state, store, resources, live logs)
-  |- sensor.py, switch.py, button.py, update.py #-> entities
+  |- app_entities.py     #-> entities apps declare (x-docker-apps entities), over their HTTP API
+  |- sensor.py, binary_sensor.py, switch.py, button.py, number.py, update.py #-> entities
   |- diagnostics.py      #-> diagnostics download
 ```
 
