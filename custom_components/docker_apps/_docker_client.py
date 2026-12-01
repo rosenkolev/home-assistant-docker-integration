@@ -595,10 +595,13 @@ def build_docker_data(info: dict, containers: list[dict]) -> DockerData:
 def inspect_details(inspect: dict) -> dict:
     """Details only available from /containers/{id}/json, as ContainerInfo fields."""
     state = inspect.get("State") or {}
+    running = bool(state.get("Running"))
+    ended = not running and state.get("Status") in ("exited", "dead")
     return {
-        "started_at": (
-            parse_time(state.get("StartedAt")) if state.get("Running") else None
-        ),
+        "started_at": parse_time(state.get("StartedAt")) if running else None,
         "restart_count": inspect.get("RestartCount", 0),
         "tty": bool((inspect.get("Config") or {}).get("Tty")),
+        "exit_code": state.get("ExitCode") if ended else None,
+        "finished_at": parse_time(state.get("FinishedAt")) if ended else None,
+        "error": (state.get("Error") or None) if ended else None,
     }

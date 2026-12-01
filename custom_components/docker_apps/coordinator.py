@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -33,6 +34,8 @@ FORWARDED_EVENTS = {
     "health_status: healthy",
     "health_status: unhealthy",
 }
+# a log line that says why a container stopped
+ERROR_LINE = re.compile(r"\b(error|fatal|panic|exception|failed|denied)\b", re.I)
 
 
 @dataclass
@@ -84,12 +87,36 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
         for container, inspect in zip(missing, inspects, strict=True):
             if isinstance(inspect, dict):
                 self._details[container.id] = inspect_details(inspect)
+        await self._async_last_logs(
+            [c for c in missing if self._details.get(c.id, {}).get("exit_code")]
+        )
         ids = {c.id for c in data.containers.values()}
         self._details = {k: v for k, v in self._details.items() if k in ids}
         for container in data.containers.values():
             for name, value in self._details.get(container.id, {}).items():
                 setattr(container, name, value)
         return data
+
+    async def _async_last_logs(self, failed: list) -> None:
+        """Why containers that ended with an error stopped, shown on the app
+        card: the last log line that reads like an error, else the last line.
+        Read once per stop (the details are dropped when the container changes)."""
+
+        async def last(container) -> str | None:
+            try:
+                text = await self.client.async_container_logs(
+                    container.id, tail=20, tty=self._details[container.id]["tty"]
+                )
+            except DockerError:
+                return None
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            errors = [line for line in lines if ERROR_LINE.search(line)]
+            line = (errors or lines or [None])[-1]
+            return line[:300] if line else None
+
+        lines = await asyncio.gather(*(last(c) for c in failed))
+        for container, line in zip(failed, lines, strict=True):
+            self._details[container.id]["last_log"] = line
 
     async def async_watch_events(self) -> None:
         """Listen to Docker events forever, reconnecting with a back-off."""

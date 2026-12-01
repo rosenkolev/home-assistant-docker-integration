@@ -178,6 +178,26 @@ async def test__websocket_commands(hass, entry):
     connection.send_error.assert_not_called()
 
 
+async def test__state_should_tell_why_a_container_failed(hass, entry, docker):
+    server = next(c for c in docker.containers.values() if "server" in c["Names"][0])
+    server.update(State="exited", ExitCode=1)
+    docker.logs = "starting\nError: database is not reachable\nhttps://docs\n\n"
+    coordinator = entry.runtime_data.docker
+    coordinator._details.clear()  # as the die event does
+    await coordinator.async_refresh()
+    connection = MagicMock()
+    running = set(hass._background_tasks)
+    websocket.ws_state(hass, connection, {"id": 1})
+    await asyncio.gather(*(hass._background_tasks - running))
+    apps = connection.send_result.call_args[0][1]["apps"]
+    (failed,) = (
+        c for a in apps for c in a["containers"] if c["name"] == "immich_server"
+    )
+    assert failed["exit_code"] == 1
+    assert failed["finished"].startswith("2026-10-23T11:00")
+    assert failed["reason"] == "Error: database is not reachable"
+
+
 async def test__diagnostics(hass, entry):
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert diagnostics

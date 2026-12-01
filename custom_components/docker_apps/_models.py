@@ -42,6 +42,11 @@ class ContainerInfo:
     started_at: datetime | None = None
     restart_count: int = 0
     tty: bool = False
+    # of a stopped container: how and when it ended, and its last log line
+    exit_code: int | None = None
+    finished_at: datetime | None = None
+    error: str | None = None
+    last_log: str | None = None
     ports: list[str] = field(default_factory=list)
     labels: dict[str, str] = field(default_factory=dict)
     # {type, source, name, target, read_only} of each mount

@@ -2,6 +2,14 @@
 // Plain web component (no external libraries) so it works offline.
 // cspell:words autorenew unsub
 
+// Translations: the English text is the key and {name} fills in a value. The panel
+// speaks Home Assistant's language where it has a translation, else English. The
+// file is loaded with this file's version, so a new version isn't cached.
+const { TRANSLATIONS } = await import(new URL(`docker-apps-i18n.js${new URL(import.meta.url).search}`, import.meta.url));
+let LANG = "en";
+const t = (text, vars = {}) =>
+  ((TRANSLATIONS[LANG] || {})[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => (key in vars ? vars[key] : match));
+
 const DOMAIN = "docker_apps";
 const REFRESH_MS = 5000;
 const RETRY_MS = 1000;
@@ -12,7 +20,7 @@ const LOG_LINES_KEEP = 4000;
 // terminal color codes in logs; the log view shows plain text
 const ANSI_CODES = /\x1b\[[0-9;?]*[A-Za-z]/g;
 // tab -> URL hash, so a refresh opens the same tab
-const TABS = { apps: ["installed", "Installed"], store: ["app-store", "App store"], resources: ["images-volumes", "Images &amp; volumes"] };
+const TABS = { apps: ["installed", "Installed"], store: ["app-store", "App store"], resources: ["images-volumes", "Images & volumes"] };
 const tabFromHash = () => Object.keys(TABS).find((t) => `#${TABS[t][0]}` === location.hash) || "apps";
 
 const esc = (value) =>
@@ -36,16 +44,23 @@ let clockOffset = 0;
 const since = (iso) => {
   if (!iso) return "–";
   const seconds = Math.max(0, (Date.now() + clockOffset - new Date(iso).getTime()) / 1000);
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h`;
-  return `${Math.floor(seconds / 86400)} d`;
+  if (seconds < 3600) return t("{n} min", { n: Math.floor(seconds / 60) });
+  if (seconds < 86400) return t("{n} h", { n: Math.floor(seconds / 3600) });
+  return t("{n} d", { n: Math.floor(seconds / 86400) });
 };
+
+// a stop by the user or Docker ends with 0, 130 (interrupt), 137 (kill) or 143
+// (terminate); other codes mean the container failed
+const failed = (c) => c.state !== "running" && c.exit_code != null && ![0, 130, 137, 143].includes(c.exit_code);
+
+const STATUS_ICONS = { ok: "check-circle", warn: "alert", bad: "alert-circle", off: "stop-circle-outline", busy: "progress-clock", info: "information" };
 
 const appStatus = (app) => {
   if (app.busy) return ["busy", app.busy];
   const running = app.containers.filter((c) => c.state === "running");
   // a container that keeps failing is mostly between two starts
   if (app.containers.some((c) => c.state === "restarting")) return ["bad", "Restarting"];
+  if (app.containers.some(failed)) return ["bad", running.length ? "Partly failed" : "Failed"];
   if (!running.length) return ["off", "Stopped"];
   if (running.some((c) => c.health === "unhealthy")) return ["bad", "Unhealthy"];
   if (running.some((c) => c.health === "starting")) return ["warn", "Starting"];
@@ -54,6 +69,7 @@ const appStatus = (app) => {
 };
 
 const containerStatus = (c) => {
+  if (failed(c)) return ["bad", `${c.state} (${c.exit_code})`];
   if (c.state !== "running") return ["off", c.state];
   if (c.health === "unhealthy") return ["bad", "unhealthy"];
   if (c.health === "starting") return ["warn", "starting"];
@@ -89,14 +105,14 @@ const serviceList = (services) =>
         ["Port", s.ports],
         ["Folder", s.volumes],
       ].flatMap(([kind, items]) =>
-        (items || []).map((i) => `<li><span class="muted">${kind}</span> <code>${esc(i.name)}</code>: ${esc(i.description)}</li>`),
+        (items || []).map((i) => `<li><span class="muted">${t(kind)}</span> <code>${esc(i.name)}</code>: ${esc(i.description)}</li>`),
       );
       const on = s.on ?? s.enabled;
       // the switch after the name: names line up, required ones have none
       const name = s.optional
-        ? `<b>${esc(s.name)}</b> <label class="toggle small" title="On or off"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)} on" ${on ? "checked" : ""}></label>`
+        ? `<b>${esc(s.name)}</b> <label class="toggle small" title="${t("On or off")}"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)}" ${on ? "checked" : ""}></label>`
         : `<b>${esc(s.name)}</b>`;
-      const needed = s.needed_by?.length ? `<div class="muted">Needed by ${s.needed_by.map(esc).join(", ")}</div>` : "";
+      const needed = s.needed_by?.length ? `<div class="muted">${esc(t("Needed by {apps}", { apps: s.needed_by.join(", ") }))}</div>` : "";
       return `<li>${name} <span class="muted mono">${esc(s.image)}</span>
         ${s.description ? `<div class="muted">${esc(s.description)}</div>` : ""}${needed}
         ${notes.length ? `<ul class="notes">${notes.join("")}</ul>` : ""}</li>`;
@@ -113,7 +129,7 @@ const ENTITY_ICONS = {
 
 // a warning for apps other apps require
 const requiredBy = (app) =>
-  app.required_by?.length ? `<div class="banner error">${icon("alert-outline")}<div class="grow">Required by ${app.required_by.map(esc).join(", ")}: they may stop working.</div></div>` : "";
+  app.required_by?.length ? `<div class="banner error">${icon("alert-outline")}<div class="grow">${esc(t("Required by {apps}: they may stop working.", { apps: app.required_by.join(", ") }))}</div></div>` : "";
 
 // a section that starts folded; its title says what is in it
 const fold = (title, body) =>
@@ -123,17 +139,18 @@ const fold = (title, body) =>
 const chosenServices = (root) =>
   Object.fromEntries([...root.querySelectorAll("[data-service]")].map((i) => [i.dataset.service, i.checked]));
 
+// `title` is translated here (an already translated one stays as it is)
 const iconButton = (action, name, title, { data = "", disabled = false, small = false } = {}) =>
-  `<button class="icon-btn ${small ? "small" : ""}" title="${esc(title)}" aria-label="${esc(title)}" data-action="${action}" ${data} ${disabled ? "disabled" : ""}>${icon(name)}</button>`;
+  `<button class="icon-btn ${small ? "small" : ""}" title="${esc(t(title))}" aria-label="${esc(t(title))}" data-action="${action}" ${data} ${disabled ? "disabled" : ""}>${icon(name)}</button>`;
 
 const tile = (value, label, accent = false) =>
-  `<div class="tile ${accent ? "accent" : ""}"><div class="value">${value}</div><div class="label">${label}</div></div>`;
+  `<div class="tile ${accent ? "accent" : ""}"><div class="value">${value}</div><div class="label">${esc(t(label))}</div></div>`;
 
 const reclaimable = (disk) => (disk?.images_reclaimable || 0) + (disk?.volumes_reclaimable || 0);
 
 // dialog footer: Cancel and one action button; `data-r` names the action
 const footer = (label, r = "yes", style = "primary", disabled = false) =>
-  `<button class="btn" data-r="no">Cancel</button><button class="btn ${style}" data-r="${r}" ${disabled ? "disabled" : ""}>${label}</button>`;
+  `<button class="btn" data-r="no">${t("Cancel")}</button><button class="btn ${style}" data-r="${r}" ${disabled ? "disabled" : ""}>${label}</button>`;
 
 const STYLE = `
   :host { display: block; background: var(--primary-background-color); color: var(--primary-text-color);
@@ -176,11 +193,18 @@ const STYLE = `
     background: var(--secondary-background-color); display: grid; place-items: center; color: var(--secondary-text-color); }
 
   .chip { font-size: 12px; padding: 3px 10px; border-radius: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
-  .chip.ok { background: rgba(var(--rgb-success-color, 67,160,71), .14); color: var(--success-color, #43a047); }
-  .chip.warn, .chip.busy { background: rgba(var(--rgb-warning-color, 255,152,0), .16); color: var(--warning-color, #ef8a00); }
-  .chip.bad { background: rgba(var(--rgb-error-color, 219,68,55), .14); color: var(--error-color, #db4437); }
+  /* the text mixed toward the theme's text color: readable (4.5:1) on the light tint in
+     light and dark themes; an icon tells the state without color too */
+  .chip.ok { background: rgba(var(--rgb-success-color, 67,160,71), .14);
+    color: color-mix(in srgb, var(--success-color, #43a047) 55%, var(--primary-text-color)); }
+  .chip.warn, .chip.busy { background: rgba(var(--rgb-warning-color, 255,152,0), .16);
+    color: color-mix(in srgb, var(--warning-color, #ef8a00) 50%, var(--primary-text-color)); }
+  .chip.bad { background: rgba(var(--rgb-error-color, 219,68,55), .14);
+    color: color-mix(in srgb, var(--error-color, #db4437) 70%, var(--primary-text-color)); }
   .chip.off { background: var(--secondary-background-color); color: var(--secondary-text-color); }
-  .chip.info { background: rgba(var(--rgb-primary-color, 3,169,244), .12); color: var(--primary-color); }
+  .chip.info { background: rgba(var(--rgb-primary-color, 3,169,244), .12);
+    color: color-mix(in srgb, var(--primary-color) 60%, var(--primary-text-color)); }
+  .chip ha-icon { --mdc-icon-size: 14px; }
   button.chip { border: none; cursor: pointer; font: inherit; font-size: 12px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--secondary-text-color); }
   .dot.ok { background: var(--success-color, #43a047); }
@@ -215,8 +239,17 @@ const STYLE = `
   .icon-btn { width: 36px; height: 36px; border-radius: 50%; border: none; background: transparent; cursor: pointer;
     color: var(--secondary-text-color); display: inline-grid; place-items: center; flex: none; }
   .icon-btn:hover:not(:disabled) { background: var(--secondary-background-color); color: var(--primary-text-color); }
-  .icon-btn.small { width: 30px; height: 30px; }
+  .icon-btn.small { width: 32px; height: 32px; }
   .icon-btn.small ha-icon { --mdc-icon-size: 18px; }
+  /* an action with its name next to the icon; the name hides on narrow screens */
+  .act { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: 18px; border: none;
+    background: transparent; color: var(--secondary-text-color); font: inherit; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .act:hover:not(:disabled) { background: var(--secondary-background-color); color: var(--primary-text-color); }
+  .act ha-icon { --mdc-icon-size: 20px; }
+  .reason { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere;
+    color: color-mix(in srgb, var(--error-color, #db4437) 70%, var(--primary-text-color)); }
+  .entities-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; text-decoration: none; }
+  .entities-link ha-icon { --mdc-icon-size: 16px; }
 
   .containers-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: none;
     background: none; font: inherit; font-size: 13px; color: var(--secondary-text-color); cursor: pointer; }
@@ -253,6 +286,8 @@ const STYLE = `
   progress { width: 100%; height: 4px; margin-top: 12px; accent-color: var(--primary-color); }
 
   .card + .card { margin-top: 16px; }
+  /* in a grid the gap spaces the cards: a margin would start them lower than their row */
+  .grid > .card + .card { margin-top: 0; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--divider-color); vertical-align: middle; }
   th { color: var(--secondary-text-color); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
@@ -339,7 +374,19 @@ const STYLE = `
   .empty.small { padding: 16px; }
   .grid > .empty { grid-column: 1 / -1; }
   a { color: var(--primary-color); }
-  @media (max-width: 600px) { main { padding: 12px; } .grid { grid-template-columns: 1fr; } header .host { display: none; } }
+  .menu hr { border: none; border-top: 1px solid var(--divider-color); margin: 6px 0; }
+  .cleanup .text { flex: 1; }
+  .cleanup .size { color: var(--secondary-text-color); font-size: 13px; padding-left: 12px; }
+  @media (max-width: 600px) {
+    main { padding: 12px; } .grid { grid-template-columns: 1fr; } header .host { display: none; }
+    /* one compact row of numbers, then the apps */
+    .tiles { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; margin-bottom: 12px; }
+    .tile { padding: 6px 8px; } .tile .value { font-size: 17px; } .tile .label { font-size: 10px; }
+    /* touch targets of 44 px (40 px for row tools) */
+    .icon-btn { width: 44px; height: 44px; } .icon-btn.small { width: 40px; height: 40px; }
+    .act { height: 44px; padding: 0 12px; } .act .label { display: none; }
+    .container .line, .reason { font-size: 13px; }
+  }
 `;
 
 class DockerAppsPanel extends HTMLElement {
@@ -360,11 +407,21 @@ class DockerAppsPanel extends HTMLElement {
     this._loadSeq = 0; // the newest _load wins; older answers are dropped
     this._pending = new Set(); // keys of actions this page runs (app, container, ...)
     this._logGen = 0; // the newest log subscription wins
+    // Home Assistant can set these before this module has loaded: they are then
+    // plain properties that hide the setters below
+    for (const prop of ["narrow", "hass"]) {
+      if (Object.hasOwn(this, prop)) {
+        const value = this[prop];
+        delete this[prop];
+        this[prop] = value;
+      }
+    }
   }
 
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
+    LANG = (hass.language || "en").split("-")[0];
     if (first) {
       this._renderShell();
       this._load();
@@ -459,11 +516,11 @@ class DockerAppsPanel extends HTMLElement {
   _renderShell() {
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
-      <header><ha-menu-button></ha-menu-button><h1>Apps</h1><span class="host"></span></header>
+      <header><ha-menu-button></ha-menu-button><h1>${t("Apps")}</h1><span class="host"></span></header>
       <nav>${Object.entries(TABS)
-        .map(([tab, [, label]]) => `<button data-tab="${tab}" class="${tab === this._tab ? "active" : ""}">${label}</button>`)
+        .map(([tab, [, label]]) => `<button data-tab="${tab}" class="${tab === this._tab ? "active" : ""}">${esc(t(label))}</button>`)
         .join("")}</nav>
-      <main><div class="empty">Loading…</div></main>
+      <main><div class="empty">${t("Loading…")}</div></main>
       <dialog id="dialog"></dialog>`;
     const menu = this.shadowRoot.querySelector("ha-menu-button");
     menu.hass = this._hass;
@@ -493,7 +550,7 @@ class DockerAppsPanel extends HTMLElement {
     this._filter = "";
     this._menu = null;
     this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    this.shadowRoot.querySelector("main").innerHTML = `<div class="empty">Loading…</div>`;
+    this.shadowRoot.querySelector("main").innerHTML = `<div class="empty">${t("Loading…")}</div>`;
     this._load();
   }
 
@@ -521,30 +578,28 @@ class DockerAppsPanel extends HTMLElement {
 
   _renderApps() {
     const state = this._state;
-    if (!state) return `<div class="empty">Loading…</div>`;
+    if (!state) return `<div class="empty">${t("Loading…")}</div>`;
     const notices = [];
-    if (state.read_only) notices.push("Read-only mode: actions are turned off in the integration options.");
+    if (state.read_only) notices.push(t("Read-only mode: actions are turned off in the integration options."));
     if (state.mounted && state.apps.some((a) => a.compose) && !state.apps.some((a) => a.editable)) {
-      notices.push(`The apps folder isn't mounted into Home Assistant, so updates are off. Mount <code>${esc(state.apps_root)}</code> at the same path.`);
+      notices.push(t("The apps folder isn't mounted into Home Assistant, so updates are off. Mount {folder} at the same path.", { folder: `<code>${esc(state.apps_root)}</code>` }));
     }
     const filter = this._filter.toLowerCase();
     const apps = state.apps.filter((a) => !filter || a.name.toLowerCase().includes(filter));
     const updates = state.apps.filter((a) => this._hasUpdate(a)).length;
-    const managed = state.apps.filter((a) => a.managed).length;
     return `
       ${notices.map((n) => `<div class="notice">${icon("information-outline")}<div>${n}</div></div>`).join("")}
       <div class="tiles">
         ${tile(state.apps.length, "Apps")}
-        ${tile(`${state.host.running}<span class="muted"> / ${state.host.containers}</span>`, "Containers running")}
-        ${tile(managed, "Managed")}
+        ${tile(`${state.host.running}<span class="muted"> / ${state.host.containers}</span>`, "Running")}
         ${tile(updates, "Updates", updates > 0)}
         ${tile(bytes(reclaimable(state.disk)), "Reclaimable")}
       </div>
       <div class="toolbar">
-        <input id="filter" placeholder="Search apps" value="${esc(this._filter)}" data-input="filter">
-        <button class="btn" data-action="check-updates" ${this._pending.has("check-updates") ? "disabled" : ""}>${icon("refresh")} Check for updates</button>
+        <input id="filter" placeholder="${t("Search apps")}" value="${esc(this._filter)}" data-input="filter">
+        <button class="btn" data-action="check-updates" ${this._pending.has("check-updates") ? "disabled" : ""}>${icon("refresh")} ${t("Check for updates")}</button>
       </div>
-      <div class="grid">${apps.map((a) => this._renderApp(a, state.read_only)).join("") || `<div class="empty">No apps</div>`}</div>`;
+      <div class="grid">${apps.map((a) => this._renderApp(a, state.read_only)).join("") || `<div class="empty">${t("No apps")}</div>`}</div>`;
   }
 
   _renderApp(app, readOnly) {
@@ -566,45 +621,68 @@ class DockerAppsPanel extends HTMLElement {
     let banner = "";
     if (update?.blocked) {
       const allow = update.new_access?.length && !readOnly;
-      banner = `<div class="banner hold">${icon("pause-circle-outline")}<div class="grow"><div class="title">Update on hold</div>
+      banner = `<div class="banner hold">${icon("pause-circle-outline")}<div class="grow"><div class="title">${t("Update on hold")}</div>
         <div class="muted">${esc(update.blocked)}</div></div>
-        ${allow ? `<button class="btn primary" data-action="allow-update" ${data} ${busy ? "disabled" : ""}>Allow and update</button>` : ""}</div>`;
+        ${allow ? `<button class="btn primary" data-action="allow-update" ${data} ${busy ? "disabled" : ""}>${t("Allow and update")}</button>` : ""}</div>`;
     } else if (!app.busy && this._hasUpdate(app)) {
       // while the app changes, a check can see it half updated: no banner then
+      const latest = update.latest?.startsWith(`${update.installed} (+`) ? t("newer images") : update.latest;
+      const changes = update.changes.length;
       banner = `<div class="banner">${icon("arrow-up-circle-outline")}<div class="grow">
-          <div class="title">Update available: ${esc(update.latest?.startsWith(`${update.installed} (+`) ? "newer images" : update.latest)}</div>
-          <div class="muted">${update.store ? "New app package" : `${update.changes.length} service${update.changes.length === 1 ? "" : "s"} change`}</div></div>
-        ${readOnly ? "" : `<button class="btn" data-action="skip" ${data} ${busy ? "disabled" : ""} title="Hide this version until a newer one comes">Skip</button>
-          <button class="btn primary" data-action="update" ${data} ${busy ? "disabled" : ""}>Update</button>`}</div>`;
+          <div class="title">${esc(t("Update available: {version}", { version: latest }))}</div>
+          <div class="muted">${esc(update.store ? t("New app package") : t(changes === 1 ? "1 service changes" : "{n} services change", { n: changes }))}</div></div>
+        ${readOnly ? "" : `<button class="btn" data-action="skip" ${data} ${busy ? "disabled" : ""} title="${t("Hide this version until a newer one comes")}">${t("Skip")}</button>
+          <button class="btn primary" data-action="update" ${data} ${busy ? "disabled" : ""}>${t("Update")}</button>`}</div>`;
     } else if (update?.error) {
-      banner = `<div class="banner error">${icon("alert-circle-outline")}<div class="grow muted">Update check failed: ${esc(update.error)}</div></div>`;
+      banner = `<div class="banner error">${icon("alert-circle-outline")}<div class="grow muted">${esc(t("Update check failed: {error}", { error: update.error }))}</div></div>`;
     }
+    // why a container stopped with an error, and where to read more
+    const broken = app.containers.find(failed);
+    const failure = broken
+      ? `<div class="banner error">${icon("alert-circle-outline")}<div class="grow"><div class="title">${esc(t("{name} stopped with exit code {code}", { name: broken.service || broken.name, code: broken.exit_code }))}</div>
+          ${broken.reason ? `<div class="reason mono">${esc(broken.reason)}</div>` : ""}</div>
+          <button class="btn" data-action="container-logs" data-container="${esc(broken.key)}">${t("Logs")}</button></div>`
+      : "";
 
+    // grouped: about · configure · maintenance · danger
+    const canManage = !readOnly && app.compose && (app.editable || app.store);
     const menuItems = [
       app.store ? ["about", "information-outline", "About…"] : null,
-      ["launcher", app.launcher ? "checkbox-marked-outline" : "checkbox-blank-outline", "Show in app launcher"],
+      "-",
       app.configurable ? ["environment", "cog-outline", "Settings & passwords…"] : null,
       app.configurable ? ["volumes", "folder-multiple-outline", "Folders & volumes…"] : null,
       app.configurable ? ["optional-services", "toggle-switch-outline", "Optional services…"] : null,
+      canManage ? ["managed", app.managed ? "checkbox-marked-outline" : "checkbox-blank-outline", "Check for updates"] : null,
+      app.managed && !app.store ? ["settings", "tune-variant", "Update settings…"] : null,
+      ["launcher", app.launcher ? "checkbox-marked-outline" : "checkbox-blank-outline", "Show in app launcher"],
+      "-",
       app.compose && app.editable ? ["recreate", "autorenew", "Recreate"] : null,
       app.history?.length && app.editable ? ["rollback", "history", "Roll back…"] : null,
-      app.managed && !app.store ? ["settings", "tune-variant", "Update settings…"] : null,
+      "-",
       isSelf ? null : ["uninstall", "delete-outline", "Remove…", "danger"],
-    ].filter(Boolean);
-    const button = (action, name, title) => iconButton(action, name, title, { data, disabled: busy });
-    const power = cls === "off" ? button("start", "play", "Start") : button("stop", "stop", "Stop");
+    ]
+      .filter(Boolean)
+      // no divider at the ends or twice in a row
+      .filter((item, i, all) => item !== "-" || (i > 0 && i < all.length - 1 && all[i + 1] !== "-"));
+    // the main actions with their names (hidden on narrow screens)
+    const act = (action, name, text) =>
+      `<button class="act" data-action="${action}" ${data} ${busy ? "disabled" : ""} title="${esc(t(text))}" aria-label="${esc(t(text))}">${icon(name)}<span class="label">${esc(t(text))}</span></button>`;
+    const power = cls === "off" || (cls === "bad" && !app.containers.some((c) => c.state === "running"))
+      ? act("start", "play", "Start")
+      : act("stop", "stop", "Stop");
     const actions = `
       <div class="section footer">
-        ${readOnly || !app.compose ? `<span class="grow"></span>` : `<label class="toggle grow" title="Check for updates and allow one-click updates">
-          <input type="checkbox" data-input="managed" ${data} ${app.managed ? "checked" : ""} ${app.editable || app.store ? "" : "disabled"}> Managed</label>`}
-        ${app.web ? `<a class="icon-btn" href="${esc(webUrl(app.web))}" target="_blank" rel="noopener" title="Open web UI" aria-label="Open web UI">${icon("open-in-new")}</a>` : ""}
-        ${iconButton("logs", "text-box-outline", "Logs", { data })}
-        ${readOnly ? "" : button("restart", "restart", "Restart")}
+        ${app.web ? `<a class="icon-btn" href="${esc(webUrl(app.web))}" target="_blank" rel="noopener" title="${t("Open web UI")}" aria-label="${t("Open web UI")}">${icon("open-in-new")}</a>` : ""}
+        ${iconButton("logs", "text-box-outline", t("Logs"), { data })}
+        <span class="grow"></span>
+        ${readOnly ? "" : act("restart", "restart", "Restart")}
         ${readOnly || isSelf ? "" : power}
         ${readOnly || !menuItems.length ? "" : `<div class="menu-wrap">
-          ${iconButton("menu", "dots-vertical", "More", { data, disabled: busy })}
-          ${this._menu === app.key ? `<div class="menu">${menuItems
-            .map(([action, name, text, style]) => `<button class="${style || ""}" data-action="${action}" ${data}>${icon(name)}${text}</button>`)
+          ${iconButton("menu", "dots-vertical", t("More"), { data, disabled: busy })}
+          ${this._menu === app.key ? `<div class="menu" role="menu">${menuItems
+            .map((item) => (item === "-"
+              ? "<hr>"
+              : `<button role="menuitem" class="${item[3] || ""}" data-action="${item[0]}" ${data}>${icon(item[1])}${esc(t(item[2]))}</button>`))
             .join("")}</div>` : ""}
         </div>`}
       </div>`;
@@ -617,23 +695,26 @@ class DockerAppsPanel extends HTMLElement {
             ${appIcon}
             <div class="grow">
               <div class="name">${esc(app.name)}</div>
-              <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="Folder">${esc(app.key)}</span>` : ""}${app.source ? ` · <span title="Installed from">${esc(app.source)}</span>` : ""}</div>
+              <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="${t("Folder")}">${esc(app.key)}</span>` : ""}${app.source ? ` · <span title="${t("Installed from")}">${esc(app.source)}</span>` : ""}</div>
             </div>
-            <span class="chip ${cls}">${esc(label)}</span>
+            <span class="chip ${cls}">${icon(STATUS_ICONS[cls] || "circle-outline")}${esc(t(label))}</span>
           </div>
           ${app.busy ? `<progress ${app.progress == null ? "" : `value="${app.progress}" max="100"`}></progress>` : ""}
-          ${banner}
+          ${banner}${failure}
           <div class="metrics">
             <span class="metric" title="CPU">${icon("cpu-64-bit")}${cpu.toFixed(1)}%</span>
-            <span class="metric" title="Memory">${icon("memory")}${bytes(mem)}</span>
-            <span class="metric" title="Up since">${icon("clock-outline")}${since(started)}</span>
+            <span class="metric" title="${t("Memory")}">${icon("memory")}${bytes(mem)}</span>
+            <span class="metric" title="${t("Up since")}">${icon("clock-outline")}${since(started)}</span>
           </div>
         </div>
         <div class="section">
-          <button class="containers-toggle ${open ? "open" : ""}" data-action="toggle" ${data}>
-            ${icon("chevron-right")} ${app.containers.length} container${app.containers.length === 1 ? "" : "s"}
+          <button class="containers-toggle ${open ? "open" : ""}" data-action="toggle" ${data} aria-expanded="${open}">
+            ${icon("chevron-right")} ${esc(t(app.containers.length === 1 ? "1 container" : "{n} containers", { n: app.containers.length }))}
           </button>
           ${open ? app.containers.map((c) => this._renderContainer(app, c, readOnly, busy)).join("") : ""}
+          ${app.entities && app.device_id
+            ? `<a class="entities-link" href="/config/devices/device/${esc(app.device_id)}">${icon("shape-outline")}${esc(t(app.entities === 1 ? "1 entity" : "{n} entities", { n: app.entities }))}</a>`
+            : ""}
         </div>
         ${actions}
       </div>`;
@@ -644,31 +725,35 @@ class DockerAppsPanel extends HTMLElement {
     const canTrack = app.managed && !readOnly && !app.store && c.service;
     const track = canTrack
       ? `<button class="chip ${c.tracked ? "info" : "off"}" data-action="track" data-app="${esc(app.key)}" data-service="${esc(c.service)}"
-           title="${c.tracked ? "Updated with the app. Click to stop tracking." : "Not updated with the app. Click to track."}">
-           ${icon(c.tracked ? "check" : "minus")}${c.tracked ? "Tracked" : "Not tracked"}</button>`
+           title="${t(c.tracked ? "Updated with the app. Click to stop tracking." : "Not updated with the app. Click to track.")}">
+           ${icon(c.tracked ? "check" : "minus")}${t(c.tracked ? "Tracked" : "Not tracked")}</button>`
       : "";
     const newer = c.latest
-      ? `<span class="chip ${c.required ? "warn" : "info"}">${icon("arrow-up")}${esc(c.latest)}${c.required ? " required" : ""}</span>`
+      ? `<span class="chip ${c.required ? "warn" : "info"}">${icon("arrow-up")}${esc(c.latest)}${c.required ? ` ${t("required")}` : ""}</span>`
       : "";
     const serviceData = `data-app="${esc(app.key)}" data-service="${esc(c.service)}" data-tag="${esc(c.latest)}"`;
+    const vars = { version: c.latest, service: c.service };
     const updateOne = c.latest && !c.tracked && !readOnly && app.editable
-      ? iconButton("skip-service", "skip-next-outline", `Skip ${c.latest} of ${c.service}`, { data: serviceData, disabled: busy, small: true }) +
-        iconButton("update-service", "arrow-up-bold-circle-outline", `Update ${c.service} to ${c.latest}`, { data: serviceData, disabled: busy, small: true })
+      ? iconButton("skip-service", "skip-next-outline", t("Skip {version} of {service}", vars), { data: serviceData, disabled: busy, small: true }) +
+        iconButton("update-service", "arrow-up-bold-circle-outline", t("Update {service} to {version}", vars), { data: serviceData, disabled: busy, small: true })
       : "";
     const containerData = `data-container="${esc(c.key)}"`;
     return `
       <div class="container">
-        <span class="dot ${cls}" title="${esc(label)}"></span>
+        <span class="dot ${cls}" role="img" title="${esc(t(label))}" aria-label="${esc(t(label))}"></span>
         <div class="info">
           <div class="ellipsis"><b>${esc(c.service || c.name)}</b> <span class="muted mono">${esc(c.image)}</span></div>
           <div class="line">
-            <span>${esc(label)}</span>
-            <span>${c.cpu == null ? "–" : `${c.cpu.toFixed(1)}%`} CPU</span>
-            <span>${bytes(c.memory)}</span>
-            <span>up ${since(c.started)}</span>
-            ${c.restarts ? `<span>${c.restarts} restarts</span>` : ""}
+            <span>${esc(t(label))}</span>
+            ${c.state === "running"
+              ? `<span>${c.cpu == null ? "–" : `${c.cpu.toFixed(1)}%`} CPU</span>
+                 <span>${bytes(c.memory)}</span>
+                 <span>${esc(t("up {time}", { time: since(c.started) }))}</span>`
+              : c.finished ? `<span>${esc(t("stopped {time} ago", { time: since(c.finished) }))}</span>` : ""}
+            ${c.restarts ? `<span>${esc(t("{n} restarts", { n: c.restarts }))}</span>` : ""}
             ${track}${newer}
           </div>
+          ${failed(c) && c.reason ? `<div class="reason mono">${esc(c.reason)}</div>` : ""}
         </div>
         <div class="tools">
           ${updateOne}
@@ -682,10 +767,10 @@ class DockerAppsPanel extends HTMLElement {
 
   _renderStore() {
     const store = this._store;
-    if (!store) return `<div class="empty">Loading…</div>`;
+    if (!store) return `<div class="empty">${t("Loading…")}</div>`;
     if (!store.repositories.length) {
-      return `<div class="empty">${icon("store-outline")}<p>No app store repositories yet.</p>
-        <p>Add one in <a href="/config/integrations/integration/${DOMAIN}">Settings › Devices &amp; services › Docker Apps</a> › <b>Add app store repository</b>.</p></div>`;
+      return `<div class="empty">${icon("store-outline")}<p>${t("No app store repositories yet.")}</p>
+        <p>${t("Add one in {link} › <b>Add app store repository</b>.", { link: `<a href="/config/integrations/integration/${DOMAIN}">${t("Settings › Devices &amp; services › Docker Apps")}</a>` })}</p></div>`;
     }
     const filter = this._filter.toLowerCase();
     // a removed repository counts as "all"
@@ -708,33 +793,33 @@ class DockerAppsPanel extends HTMLElement {
     return `
       ${store.repositories.filter((r) => r.error).map((r) => `<div class="notice">${icon("alert-outline")}<div>${esc(r.name)}: ${esc(r.error)}</div></div>`).join("")}
       <div class="toolbar">
-        <input id="filter" placeholder="Search ${inRepo.length} apps" value="${esc(this._filter)}" data-input="filter">
+        <input id="filter" placeholder="${esc(t("Search {n} apps", { n: inRepo.length }))}" value="${esc(this._filter)}" data-input="filter">
         ${store.repositories.length > 1
-          ? `<select data-input="repo" id="repo"><option value="">All repositories</option>
+          ? `<select data-input="repo" id="repo"><option value="">${t("All repositories")}</option>
               ${store.repositories.map((r) => `<option value="${esc(r.id)}" ${r.id === repo ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>`
           : ""}
-        <select data-input="category" id="category"><option value="">All categories</option>
+        <select data-input="category" id="category"><option value="">${t("All categories")}</option>
           ${categories.map(([key, label]) => `<option value="${esc(key)}" ${key === category ? "selected" : ""}>${esc(label[0].toUpperCase() + label.slice(1))}</option>`).join("")}</select>
-        <button class="btn" data-action="refresh-store" ${this._pending.has("refresh-store") ? "disabled" : ""}>${icon("refresh")} Refresh</button>
+        <button class="btn" data-action="refresh-store" ${this._pending.has("refresh-store") ? "disabled" : ""}>${icon("refresh")} ${t("Refresh")}</button>
       </div>
-      <div class="grid">${apps.slice(0, this._shown).map((a) => this._renderStoreApp(a)).join("") || `<div class="empty">No apps found</div>`}</div>
-      ${apps.length > this._shown ? `<div class="empty"><button class="btn" data-action="more">Show more (${apps.length - this._shown} left)</button></div>` : ""}`;
+      <div class="grid">${apps.slice(0, this._shown).map((a) => this._renderStoreApp(a)).join("") || `<div class="empty">${t("No apps found")}</div>`}</div>
+      ${apps.length > this._shown ? `<div class="empty"><button class="btn" data-action="more">${esc(t("Show more ({n} left)", { n: apps.length - this._shown }))}</button></div>` : ""}`;
   }
 
   _renderStoreApp(app) {
     const repo = this._store.repositories.find((r) => r.id === app.repo_id);
     const appIcon = app.icon ? `<img class="app-icon" loading="lazy" src="${esc(app.icon)}" alt="">` : `<div class="app-icon">${icon("package-variant")}</div>`;
-    let action = `<button class="btn primary" data-action="install" data-store="${esc(app.id)}">Install</button>`;
-    if (app.installed) action = `<span class="chip ok" title="${esc(app.installed)}">${icon("check")}Installed</span>`;
-    else if (app.installing) action = `<span class="chip busy">${icon("progress-download")}Installing…</span>`;
-    else if (!app.supported) action = `<span class="chip off">Not for ${esc(this._state?.host?.arch || "this CPU")}</span>`;
+    let action = `<button class="btn primary" data-action="install" data-store="${esc(app.id)}">${t("Install")}</button>`;
+    if (app.installed) action = `<span class="chip ok" title="${esc(app.installed)}">${icon("check")}${t("Installed")}</span>`;
+    else if (app.installing) action = `<span class="chip busy">${icon("progress-download")}${t("Installing…")}</span>`;
+    else if (!app.supported) action = `<span class="chip off">${esc(t("Not for {arch}", { arch: this._state?.host?.arch || t("this CPU") }))}</span>`;
     else if (this._state?.read_only) action = "";
     return `
       <div class="card"><div class="section">
         <div class="row">${appIcon}
           <div class="grow"><div class="name">${esc(app.name)}</div>
           <div class="muted ellipsis">${esc(app.version)} · ${esc(repo?.name || "")}</div>
-          <div class="ellipsis"><code class="app-id" title="App ID">${esc(app.app_id)}</code></div></div>
+          <div class="ellipsis"><code class="app-id" title="${t("App ID")}">${esc(app.app_id)}</code></div></div>
           ${action}
         </div>
         <div class="muted hint">${esc(app.tagline)}</div>
@@ -746,31 +831,21 @@ class DockerAppsPanel extends HTMLElement {
   _renderResources() {
     const res = this._resources;
     const disk = this._state?.disk;
-    if (!res) return `<div class="empty">Loading…</div>`;
+    if (!res) return `<div class="empty">${t("Loading…")}</div>`;
     const readOnly = this._state?.read_only;
-    // one prune at a time: Docker refuses a second one and blocks listing while it runs
-    const prune = (kind, text) =>
-      readOnly
-        ? ""
-        : `<button class="btn" data-action="prune" data-kind="${kind}" ${this._pruning ? "disabled" : ""}>${this._pruning === kind ? "Removing…" : text}</button>`;
     const table = (title, headers, rows) => `
-      <div class="card"><div class="section"><div class="name">${title}</div></div>
-        <div class="scroll"><table><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr>${rows}</table></div></div>`;
+      <div class="card"><div class="section"><div class="name">${t(title)}</div></div>
+        <div class="scroll"><table><tr>${headers.map((h) => `<th>${t(h)}</th>`).join("")}</tr>${rows}</table></div></div>`;
     return `
       <div class="tiles">
-        ${tile(bytes(disk?.images_size), `Images · ${disk?.images_unused ?? "–"} unused`)}
-        ${tile(bytes(disk?.volumes_size), `Volumes · ${disk?.volumes_unused ?? "–"} unused`)}
+        ${tile(bytes(disk?.images_size), t("Images · {n} unused", { n: disk?.images_unused ?? "–" }))}
+        ${tile(bytes(disk?.volumes_size), t("Volumes · {n} unused", { n: disk?.volumes_unused ?? "–" }))}
         ${tile(bytes(disk?.build_cache_size), "Build cache")}
         ${tile(bytes(reclaimable(disk)), "Reclaimable", true)}
       </div>
-      <div class="toolbar">
-        ${prune("containers", "Remove stopped containers")}
-        ${prune("images", "Remove dangling images")}
-        ${prune("images_unused", "Remove all unused images")}
-        ${prune("networks", "Remove unused networks")}
-        ${prune("build_cache", "Clear build cache")}
-        ${prune("volumes", "Remove unused volumes")}
-      </div>
+      ${readOnly ? "" : `<div class="toolbar">
+        <button class="btn" data-action="cleanup" ${this._pruning ? "disabled" : ""}>${icon("broom")} ${this._pruning ? t("Removing…") : t("Clean up…")}</button>
+      </div>`}
       ${table(
         "Images",
         ["Tag", "Size", "Created", "Used"],
@@ -778,7 +853,7 @@ class DockerAppsPanel extends HTMLElement {
           .sort((a, b) => b.size - a.size)
           .map((i) => `<tr><td class="mono">${esc(i.tags.join(", ") || i.id.slice(7, 19))}</td><td>${bytes(i.size)}</td>
             <td>${i.created ? new Date(i.created * 1000).toLocaleDateString() : "–"}</td>
-            <td>${i.in_use ? `<span class="chip ok">in use</span>` : `<span class="chip off">unused</span>`}</td></tr>`)
+            <td>${i.in_use ? `<span class="chip ok">${t("in use")}</span>` : `<span class="chip off">${t("unused")}</span>`}</td></tr>`)
           .join(""),
       )}
       ${table("Volumes", ["Name", "App", "Driver"], res.volumes.map((v) => `<tr><td class="mono">${esc(v.name)}</td><td>${esc(v.project || "–")}</td><td>${esc(v.driver)}</td></tr>`).join(""))}
@@ -795,24 +870,18 @@ class DockerAppsPanel extends HTMLElement {
   }
 
   _onChange(ev) {
-    const { input, app } = ev.target.dataset;
+    const { input } = ev.target.dataset;
     if (input === "category" || input === "repo") {
       this[`_${input}`] = ev.target.value;
       this._shown = STORE_PAGE;
       this._renderMain();
-    } else if (input === "managed") {
-      const managed = ev.target.checked;
-      this._call("manage", { app, managed })
-        .then(() => this._toast(managed ? "Managed: checking for updates…" : "Not managed anymore"))
-        .catch(() => {})
-        .finally(() => this._load());
     }
   }
 
   async _onClick(ev) {
     const button = ev.target.closest("[data-action]");
     if (!button || button.disabled) return;
-    const { action, app, container, kind, store, service, tag } = button.dataset;
+    const { action, app, container, store, service, tag } = button.dataset;
     const appInfo = this._state?.apps.find((a) => a.key === app);
     if (action === "toggle") {
       if (!this._expandedApps.delete(app)) this._expandedApps.add(app);
@@ -849,21 +918,21 @@ class DockerAppsPanel extends HTMLElement {
           break;
         case "allow-update": {
           const list = appInfo.update.new_access.map((a) => `<li>${esc(a)}</li>`).join("");
-          if (!(await this._confirm(`Allow ${appInfo.name} more access?`, `${esc(appInfo.update.latest)} asks for new access to the host:<ul class="list">${list}</ul>Allow it and update?`, "Allow and update"))) break;
+          if (!(await this._confirm(t("Allow {name} more access?", { name: appInfo.name }), `${esc(t("{version} asks for new access to the host:", { version: appInfo.update.latest }))}<ul class="list">${list}</ul>${t("Allow it and update?")}`, t("Allow and update")))) break;
           await this._call("manage", { app, allow_host_access: true, allowed_access: appInfo.update.new_access });
           await this._callEntity("update", "install", appInfo);
           break;
         }
         case "skip":
           await this._callEntity("update", "skip", appInfo);
-          this._toast(`${appInfo.name} ${appInfo.update.latest} skipped`);
+          this._toast(t("{name} {version} skipped", { name: appInfo.name, version: appInfo.update.latest }));
           break;
         case "skip-service":
           await this._call("skip_update", { app, services: [service] });
-          this._toast(`${service} ${tag} skipped`);
+          this._toast(t("{name} {version} skipped", { name: service, version: tag }));
           break;
         case "rollback": {
-          const version = await this._pick(`Roll back ${appInfo.name}`, "Bring back the compose files of an earlier version. Its data is not rolled back: if the newer version already changed it (for example a database upgrade), the earlier version may not start.", appInfo.history);
+          const version = await this._pick(t("Roll back {name}", { name: appInfo.name }), t("Bring back the compose files of an earlier version. Its data is not rolled back: if the newer version already changed it (for example a database upgrade), the earlier version may not start."), appInfo.history);
           if (version) await this._callEntity("update", "install", appInfo, { version });
           break;
         }
@@ -873,23 +942,32 @@ class DockerAppsPanel extends HTMLElement {
           await this._ws("app/action", { app, action });
           break;
         case "stop":
-          if (!(await this._confirm(`Stop ${appInfo.name}?`, `All containers of the app stop.${requiredBy(appInfo)}`, "Stop"))) break;
+          if (!(await this._confirm(t("Stop {name}?", { name: appInfo.name }), `${t("All containers of the app stop.")}${requiredBy(appInfo)}`, t("Stop")))) break;
           await this._ws("app/action", { app, action });
           break;
         case "recreate":
-          if (await this._confirm(`Recreate ${appInfo.name}?`, "All containers are created again from the compose files. Data in volumes stays.", "Recreate")) {
+          if (await this._confirm(t("Recreate {name}?", { name: appInfo.name }), t("All containers are created again from the compose files. Data in volumes stays."), t("Recreate"))) {
             await this._call("recreate", { app, pull: false });
           }
           break;
         case "uninstall": {
+          const folders = [`${this._state.apps_root}/${app}`, `${this._state.data_root}/${app}`];
           const dialog = this._dialog(
-            `Remove ${appInfo.name}?`,
-            `<div class="text">The containers and networks of the app are removed.${requiredBy(appInfo)}</div>
+            t("Remove {name}?", { name: appInfo.name }),
+            `<div class="text">${t("The containers and networks of the app are removed.")}${requiredBy(appInfo)}</div>
              ${appInfo.store
-               ? `<label class="toggle"><input type="checkbox" id="remove-data"> Also delete the app folder and its data</label>`
-               : `<div class="muted hint">The compose files and volumes stay, so it can be started again with <code>docker compose up -d</code>.</div>`}`,
-            footer("Remove", "yes", "primary danger"),
+               ? `<label class="toggle"><input type="checkbox" id="remove-data"> ${t("Also delete the app folder and its data")}</label>
+                  <div id="delete-list" class="banner error" hidden>${icon("alert-outline")}<div class="grow text">${t("These folders are deleted. This can't be undone:")}
+                    <ul class="list">${folders.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul></div></div>`
+               : `<div class="muted hint">${t("The compose files and volumes stay, so it can be started again with <code>docker compose up -d</code>.")}</div>`}`,
+            footer(t("Remove"), "yes", "primary"),
           );
+          // red only when data is deleted, with the folders named
+          dialog.oninput = (ev) => {
+            if (ev.target.id !== "remove-data") return;
+            dialog.querySelector("#delete-list").hidden = !ev.target.checked;
+            dialog.querySelector("[data-r=yes]").classList.toggle("danger", ev.target.checked);
+          };
           const answer = await this._ask(dialog, () => ({ remove_data: Boolean(dialog.querySelector("#remove-data")?.checked) }));
           if (answer) await this._call("uninstall", { app, ...answer });
           break;
@@ -921,6 +999,12 @@ class DockerAppsPanel extends HTMLElement {
         case "launcher":
           await this._call("manage", { app, launcher: !appInfo.launcher });
           break;
+        case "managed": {
+          const managed = !appInfo.managed;
+          await this._call("manage", { app, managed });
+          this._toast(t(managed ? "Checking {name} for updates…" : "{name} is no longer checked for updates", { name: appInfo.name }));
+          break;
+        }
         case "track": {
           const services = appInfo.containers
             .filter((c) => c.service && (c.service === service ? !c.tracked : c.tracked))
@@ -929,33 +1013,28 @@ class DockerAppsPanel extends HTMLElement {
           break;
         }
         case "update-service":
-          if (await this._confirm(`Update ${service}?`, `<div class="versions"><span class="mono">${esc(service)}</span> → <span class="to">${esc(tag)}</span></div>
-              Only this service of ${esc(appInfo.name)} changes. If it's a database, back it up first.`, "Update")) {
+          if (await this._confirm(t("Update {name}?", { name: service }), `<div class="versions"><span class="mono">${esc(service)}</span> → <span class="to">${esc(tag)}</span></div>
+              ${esc(t("Only this service of {name} changes. If it's a database, back it up first.", { name: appInfo.name }))}`, t("Update"))) {
             await this._call("update_services", { app, services: [service], tag }, true);
           }
           break;
-        case "prune": {
-          const dialog = this._dialog(
-            "Remove unused resources?",
-            `<div class="text">${esc(button.textContent)}. This can't be undone.</div>
-             ${kind === "containers"
-               ? `<div class="muted hint">Stopped apps stay.</div>
-                  <label class="toggle"><input type="checkbox" id="prune-apps"> Also remove stopped apps</label>`
-               : ""}
-             ${kind === "volumes"
-               ? `<div class="muted hint">Volumes that a container uses, running or stopped, stay. So do the volumes of installed apps without containers: a project taken down, or an app removed keeping its data.</div>`
-               : ""}`,
-            footer("Remove", "yes", "primary danger"),
-          );
-          const pruneKind = await this._ask(dialog, () => (dialog.querySelector("#prune-apps")?.checked ? "containers_apps" : kind));
-          if (!pruneKind) break;
-          this._pruning = kind;
+        case "cleanup": {
+          const kinds = await this._cleanup();
+          if (!kinds?.length) break;
+          // one at a time: Docker refuses a second prune while one runs
+          this._pruning = true;
           this._renderMain();
+          let removed = 0;
+          let space = 0;
           try {
-            const result = await this._call("prune", { kind: pruneKind }, true);
-            this._toast(`Removed ${result?.removed ?? 0} items, freed ${bytes(result?.space_reclaimed)}`);
+            for (const pruneKind of kinds) {
+              const result = await this._call("prune", { kind: pruneKind }, true);
+              removed += result?.removed ?? 0;
+              space += result?.space_reclaimed ?? 0;
+            }
+            this._toast(t("Removed {n} items, freed {size}", { n: removed, size: bytes(space) }));
           } finally {
-            this._pruning = null;
+            this._pruning = false;
           }
           break;
         }
@@ -1028,7 +1107,7 @@ class DockerAppsPanel extends HTMLElement {
     };
     dialog.className = wide ? "wide" : "";
     dialog.innerHTML = `<div class="head"><div class="name grow">${esc(title)}</div>
-        <button class="icon-btn" data-r="close" aria-label="Close">${icon("close")}</button></div>
+        <button class="icon-btn" data-r="close" aria-label="${t("Close")}" title="${t("Close")}">${icon("close")}</button></div>
       <div class="body">${body}</div>
       <div class="foot">${buttons}</div>`;
     dialog.showModal();
@@ -1054,7 +1133,7 @@ class DockerAppsPanel extends HTMLElement {
     const fields = [...dialog.querySelectorAll("input, select, button")].filter((field) => !field.disabled);
     const text = button.textContent;
     fields.forEach((field) => (field.disabled = true));
-    button.textContent = label;
+    button.textContent = t(label);
     try {
       await work();
       dialog.close();
@@ -1067,6 +1146,35 @@ class DockerAppsPanel extends HTMLElement {
     }
   }
 
+  // what to remove, with the space each frees where Docker knows it; resolves the
+  // prune kinds chosen, or null
+  _cleanup() {
+    const disk = this._state?.disk;
+    const items = [
+      ["containers", "Stopped containers, except stopped apps", null],
+      ["containers_apps", "Also stopped apps", null],
+      ["images", "Dangling images", null],
+      ["images_unused", "All unused images", disk?.images_reclaimable],
+      ["volumes", "Unused volumes", disk?.volumes_reclaimable],
+      ["networks", "Unused networks", null],
+      ["build_cache", "Build cache", disk?.build_cache_size],
+    ];
+    const dialog = this._dialog(
+      t("Clean up"),
+      `<div class="cleanup">${items
+        .map(([kind, text, size]) => `<label class="toggle"><input type="checkbox" data-kind="${kind}" ${kind === "images" ? "checked" : ""}>
+          <span class="text">${esc(t(text))}</span>${size ? `<span class="size">${bytes(size)}</span>` : ""}</label>`)
+        .join("")}
+       <div class="muted hint">${t("Volumes that a container uses, running or stopped, stay. So do the volumes of installed apps without containers. This can't be undone.")}</div></div>`,
+      footer(t("Remove"), "yes", "primary danger"),
+    );
+    return this._ask(dialog, () => {
+      const chosen = [...dialog.querySelectorAll("[data-kind]:checked")].map((i) => i.dataset.kind);
+      // "also stopped apps" is the containers prune that includes them
+      return chosen.includes("containers_apps") ? chosen.filter((k) => k !== "containers") : chosen;
+    });
+  }
+
   _confirm(title, body, label, style = "primary") {
     const dialog = this._dialog(title, `<div class="text">${body}</div>`, footer(esc(label), "yes", style));
     return this._ask(dialog, () => true);
@@ -1076,28 +1184,28 @@ class DockerAppsPanel extends HTMLElement {
     const update = app.update;
     const changes = update.changes
       .map(
-        (s) => `<tr><td><b>${esc(s.service)}</b>${s.required ? ` <span class="chip warn">required</span>` : ""}<div class="muted mono">${esc(s.image)}</div></td>
+        (s) => `<tr><td><b>${esc(s.service)}</b>${s.required ? ` <span class="chip warn">${t("required")}</span>` : ""}<div class="muted mono">${esc(s.image)}</div></td>
           <td class="mono">${esc(s.current)}</td><td>→</td><td class="mono to"><b>${esc(s.latest)}</b></td></tr>`,
       )
       .join("");
     const kept = update.kept
-      .map((s) => `<li><b>${esc(s.service)}</b> <span class="muted mono">${esc(s.image)}</span>${s.latest ? ` <span class="chip info">${esc(s.latest)} available</span>` : ""}</li>`)
+      .map((s) => `<li><b>${esc(s.service)}</b> <span class="muted mono">${esc(s.image)}</span>${s.latest ? ` <span class="chip info">${esc(t("{version} available", { version: s.latest }))}</span>` : ""}</li>`)
       .join("");
     const body = `
       <div class="versions"><span class="from mono">${esc(update.installed)}</span>${icon("arrow-right")}<span class="to mono">${esc(update.latest)}</span></div>
-      ${update.store && update.release_notes ? `<h3>Release notes</h3><div class="md" id="release-notes"></div>` : ""}
-      ${changes ? `<h3>What changes</h3><div class="scroll"><table><tr><th>Service</th><th>Now</th><th></th><th>New</th></tr>${changes}</table></div>` : ""}
-      ${update.store && !changes ? `<h3>What changes</h3><div class="muted">The app's compose file is replaced with the new package. Your <code>compose.override.yaml</code> and settings stay.</div>` : ""}
-      ${kept ? `<h3>Stays as it is</h3><ul class="list">${kept}</ul>` : ""}
-      <h3>What happens</h3>
+      ${update.store && update.release_notes ? `<h3>${t("Release notes")}</h3><div class="md" id="release-notes"></div>` : ""}
+      ${changes ? `<h3>${t("What changes")}</h3><div class="scroll"><table><tr><th>${t("Service")}</th><th>${t("Now")}</th><th></th><th>${t("New")}</th></tr>${changes}</table></div>` : ""}
+      ${update.store && !changes ? `<h3>${t("What changes")}</h3><div class="muted">${t("The app's compose file is replaced with the new package. Your <code>compose.override.yaml</code> and settings stay.")}</div>` : ""}
+      ${kept ? `<h3>${t("Stays as it is")}</h3><ul class="list">${kept}</ul>` : ""}
+      <h3>${t("What happens")}</h3>
       <ol class="steps">
-        <li>The compose files and <code>.env</code> are backed up for rollback.</li>
-        <li>New images are pulled.</li>
+        <li>${t("The compose files and <code>.env</code> are backed up for rollback.")}</li>
+        <li>${t("New images are pulled.")}</li>
         ${app.containers.some((c) => c.is_self)
-          ? "<li>Home Assistant restarts on the new version; this page reconnects in about a minute.</li>"
-          : "<li>Only changed containers are recreated.</li><li>All containers must become healthy within 5 minutes, otherwise the backup is restored automatically.</li>"}
+          ? `<li>${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</li>`
+          : `<li>${t("Only changed containers are recreated.")}</li><li>${t("All containers must become healthy within 5 minutes, otherwise the backup is restored automatically.")}</li>`}
       </ol>`;
-    const dialog = this._dialog(`Update ${app.name}`, body, footer(`${icon("arrow-up")} Update`));
+    const dialog = this._dialog(t("Update {name}", { name: app.name }), body, footer(`${icon("arrow-up")} ${t("Update")}`));
     markdown(dialog, "#release-notes", update.release_notes);
     return this._ask(dialog, () => true);
   }
@@ -1105,23 +1213,22 @@ class DockerAppsPanel extends HTMLElement {
   _pick(title, text, options) {
     const dialog = this._dialog(
       title,
-      `<div class="muted">${esc(text)}</div><label>Version</label><select id="pick">${options.map((o) => `<option>${esc(o)}</option>`).join("")}</select>`,
-      footer("Roll back"),
+      `<div class="muted">${esc(text)}</div><label>${t("Version")}</label><select id="pick">${options.map((o) => `<option>${esc(o)}</option>`).join("")}</select>`,
+      footer(t("Roll back")),
     );
     return this._ask(dialog, () => dialog.querySelector("#pick").value);
   }
 
   async _settings(app) {
     const dialog = this._dialog(
-      `Update settings · ${app.name}`,
-      `<label>Upstream compose URL (optional)</label>
+      t("Update settings · {name}", { name: app.name }),
+      `<label>${t("Upstream compose URL (optional)")}</label>
        <input id="upstream" placeholder="https://github.com/org/app/releases/download/{version}/docker-compose.yml" value="${esc(app.upstream || "")}">
-       <div class="muted hint">With <code>{version}</code>. Services the new version needs (for example a newer cache) are then updated with the app.
-         A new database major version puts the update on hold.</div>
-       <label class="toggle"><input type="checkbox" id="db-minor" ${app.allow_db_minor ? "checked" : ""}> Allow database minor updates</label>
-       <label>Only tags matching (regular expression)</label><input id="include" class="mono" value="${esc(app.include || "")}">
-       <label>Ignore tags matching (regular expression)</label><input id="exclude" class="mono" value="${esc(app.exclude || "")}">`,
-      footer("Save"),
+       <div class="muted hint">${t("With <code>&#123;version&#125;</code>. Services the new version needs (for example a newer cache) are then updated with the app. A new database major version puts the update on hold.")}</div>
+       <label class="toggle"><input type="checkbox" id="db-minor" ${app.allow_db_minor ? "checked" : ""}> ${t("Allow database minor updates")}</label>
+       <label>${t("Only tags matching (regular expression)")}</label><input id="include" class="mono" value="${esc(app.include || "")}">
+       <label>${t("Ignore tags matching (regular expression)")}</label><input id="exclude" class="mono" value="${esc(app.exclude || "")}">`,
+      footer(t("Save")),
     );
     const values = await this._ask(dialog, () => ({
       upstream: dialog.querySelector("#upstream").value,
@@ -1135,7 +1242,7 @@ class DockerAppsPanel extends HTMLElement {
   async _about(app) {
     const about = await this._ws("app/about", { app: app.key });
     const link = (url, name, label) =>
-      url ? `<a class="link-chip" href="${esc(url)}" target="_blank" rel="noopener">${icon(name)}${esc(label)}</a>` : "";
+      url ? `<a class="link-chip" href="${esc(url)}" target="_blank" rel="noopener">${icon(name)}${esc(t(label))}</a>` : "";
     const facts = [
       ["Version", app.version],
       ["Author", about.author],
@@ -1143,7 +1250,7 @@ class DockerAppsPanel extends HTMLElement {
     ].filter(([, value]) => value);
     const appIcon = app.icon ? `<img class="app-icon big" src="${esc(app.icon)}" alt="">` : `<div class="app-icon big">${icon("layers-outline")}</div>`;
     const dialog = this._dialog(
-      "About",
+      t("About"),
       `<div class="about">
         <div class="about-head">
           ${appIcon}
@@ -1153,7 +1260,7 @@ class DockerAppsPanel extends HTMLElement {
             ${about.categories.length ? `<div class="tags">${about.categories.map((c) => `<span class="chip off">${esc(c)}</span>`).join("")}</div>` : ""}
           </div>
         </div>
-        ${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+        ${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${t(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
         <div class="links">
           ${app.web ? link(webUrl(app.web), "open-in-new", "Open app") : ""}
           ${link(about.website, "web", "Website")}
@@ -1163,9 +1270,9 @@ class DockerAppsPanel extends HTMLElement {
         ${about.tips ? `<div class="notice tips">${icon("information-outline")}<div class="md grow" id="tips"></div></div>` : ""}
         ${about.listed
           ? `<div class="md about-text" id="description"></div>`
-          : `<div class="muted">The store no longer lists this app, so its description is not available.</div>`}
+          : `<div class="muted">${t("The store no longer lists this app, so its description is not available.")}</div>`}
       </div>`,
-      `<button class="btn primary" data-r="close">Close</button>`,
+      `<button class="btn primary" data-r="close">${t("Close")}</button>`,
       true,
     );
     markdown(dialog, "#tips", about.tips);
@@ -1176,12 +1283,12 @@ class DockerAppsPanel extends HTMLElement {
     const services = await this._ws("app/services", { app: app.key });
     const optional = services.some((s) => s.optional);
     const dialog = this._dialog(
-      `Optional services · ${app.name}`,
+      t("Optional services · {name}", { name: app.name }),
       `${serviceList(services)}
        <div class="muted hint">${optional
-         ? "A service turned off is removed; its data stays for when it is turned on again. The choice is kept in compose.override.yaml."
-         : "This app has no optional services. An app marks them with <code>x-docker-apps: {optional: true}</code> or a compose profile."}</div>`,
-      optional ? footer("Save") : `<button class="btn primary" data-r="close">Close</button>`,
+         ? t("A service turned off is removed; its data stays for when it is turned on again. The choice is kept in compose.override.yaml.")
+         : t("This app has no optional services. An app marks them with <code>x-docker-apps: &#123;optional: true&#125;</code> or a compose profile.")}</div>`,
+      optional ? footer(t("Save")) : `<button class="btn primary" data-r="close">${t("Close")}</button>`,
     );
     this._dialogAction = async (r, button) => {
       if (r !== "yes") return;
@@ -1192,9 +1299,9 @@ class DockerAppsPanel extends HTMLElement {
         return;
       }
       const needed = services.filter((s) => changed[s.name] === false && s.needed_by.length);
-      if (needed.length && !(await this._confirmInline(dialog, `${needed.map((s) => `${esc(s.name)} is needed by ${s.needed_by.map(esc).join(", ")}`).join("; ")}. Turn it off anyway?`))) return;
+      if (needed.length && !(await this._confirmInline(dialog, esc(`${needed.map((s) => t("{name} is needed by {apps}", { name: s.name, apps: s.needed_by.join(", ") })).join("; ")}. ${t("Turn it off anyway?")}`)))) return;
       const saved = await this._save(dialog, button, "Saving…", () => this._call("set_services", { app: app.key, services: changed }));
-      if (saved) this._toast(`${app.name} services saved`);
+      if (saved) this._toast(t("{name} services saved", { name: app.name }));
       this._load();
     };
   }
@@ -1204,7 +1311,7 @@ class DockerAppsPanel extends HTMLElement {
     const box = document.createElement("div");
     box.className = "banner error";
     box.innerHTML = `${icon("alert-circle-outline")}<div class="grow text">${text}</div>
-      <button class="btn" data-confirm="no">No</button><button class="btn primary danger" data-confirm="yes">Yes</button>`;
+      <button class="btn" data-confirm="no">${t("No")}</button><button class="btn primary danger" data-confirm="yes">${t("Yes")}</button>`;
     dialog.querySelector(".body").append(box);
     return new Promise((resolve) => {
       box.onclick = (ev) => {
@@ -1220,10 +1327,10 @@ class DockerAppsPanel extends HTMLElement {
     const { services, custom, changed } = await this._ws("app/environment", { app: app.key });
     const secret = /pass|secret|token|key/i;
     const removeButton = (r) =>
-      `<button class="icon-btn small" data-r="${r}" title="Remove" aria-label="Remove">${icon("delete-outline")}</button>`;
+      `<button class="icon-btn small" data-r="${r}" title="${t("Remove")}" aria-label="${t("Remove")}">${icon("delete-outline")}</button>`;
     const newRow = (service) => `<div class="row" style="margin-top: 8px">
-        <input class="mono" style="flex: 0 0 40%" data-new-key="${esc(service)}" placeholder="NAME" aria-label="Name of the new variable">
-        <input class="mono grow" style="width: auto" data-new-value placeholder="value" aria-label="Value of the new variable">
+        <input class="mono" style="flex: 0 0 40%" data-new-key="${esc(service)}" placeholder="${t("NAME")}" aria-label="${t("Name of the new variable")}">
+        <input class="mono grow" style="width: auto" data-new-value placeholder="${t("value")}" aria-label="${t("Value of the new variable")}">
         ${removeButton("drop-row")}</div>`;
     const sections = Object.entries(services)
       .map(
@@ -1232,23 +1339,23 @@ class DockerAppsPanel extends HTMLElement {
             ([key, value]) => `<div class="var"><label>${esc(key)}</label>
               <div class="row"><input class="mono grow" data-service="${esc(service)}" data-key="${esc(key)}"
                 type="${secret.test(key) ? "password" : "text"}" value="${esc(value ?? "")}">
-              ${secret.test(key) ? `<button class="icon-btn small" data-r="reveal" title="Show" aria-label="Show">${icon("eye-outline")}</button>` : ""}
+              ${secret.test(key) ? `<button class="icon-btn small" data-r="reveal" title="${t("Show")}" aria-label="${t("Show")}">${icon("eye-outline")}</button>` : ""}
               ${custom?.[service]?.includes(key) ? removeButton("remove-var") : ""}
               ${changed?.[service] && key in changed[service]
                 ? `<button class="icon-btn small" data-r="reset-var" data-value="${esc(changed[service][key] ?? "")}"
-                    title="Reset to the app's value" aria-label="Reset to the app's value">${icon("restore")}</button>`
+                    title="${t("Reset to the app's value")}" aria-label="${t("Reset to the app's value")}">${icon("restore")}</button>`
                 : ""}</div></div>`,
           )
-          .join("")}
-          <button class="btn" data-r="add-var" data-service="${esc(service)}" style="margin-top: 12px">${icon("plus")} Add variable</button>`,
+          .join("") || `<div class="muted">${t("No variables. Add one to change the app's settings.")}</div>`}
+          <button class="btn" data-r="add-var" data-service="${esc(service)}" style="margin-top: 12px">${icon("plus")} ${t("Add variable")}</button>`,
       )
       .join("");
     const removed = {};
     const dialog = this._dialog(
-      `Settings · ${app.name}`,
-      `<div class="muted">Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the changed containers.</div>
+      t("Settings & passwords · {name}", { name: app.name }),
+      `<div class="muted">${t("Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the changed containers.")}</div>
        ${sections}`,
-      footer("Save", "save", "primary"),
+      footer(t("Save"), "save", "primary"),
     );
     this._dialogAction = async (r, button) => {
       if (r === "reveal") {
@@ -1291,7 +1398,7 @@ class DockerAppsPanel extends HTMLElement {
         const key = input.value.trim();
         if (!key) continue;
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-          this._toast(`${key} is not a valid variable name: use letters, digits and _`);
+          this._toast(t("{name} is not a valid variable name: use letters, digits and _", { name: key }));
           return;
         }
         const service = input.dataset.newKey;
@@ -1312,7 +1419,7 @@ class DockerAppsPanel extends HTMLElement {
           });
         }
       });
-      if (saved) this._toast(`${app.name} settings saved`);
+      if (saved) this._toast(t("{name} settings saved", { name: app.name }));
       this._load();
     };
   }
@@ -1327,10 +1434,10 @@ class DockerAppsPanel extends HTMLElement {
     // grouped suggestions for the "Folder or volume" field
     const groups = [
       ["Home Assistant", info.suggestions.home_assistant.map((m) => ({ source: m.source, note: `Home Assistant ${m.target}` }))],
-      ["Docker volumes", info.suggestions.volumes.map((v) => ({ source: v.source, note: v.app ? `volume of ${v.app}` : "volume" }))],
+      [t("Docker volumes"), info.suggestions.volumes.map((v) => ({ source: v.source, note: v.app ? t("volume of {name}", { name: v.app }) : t("volume") }))],
       ...Object.entries(info.suggestions.apps)
         .filter(([key]) => key !== app.key)
-        .map(([key, mounts]) => [`Used by ${key}`, mounts.map((m) => ({ source: m.source, note: `as ${m.target}` }))]),
+        .map(([key, mounts]) => [t("Used by {name}", { name: key }), mounts.map((m) => ({ source: m.source, note: t("as {path}", { path: m.target }) }))]),
     ].filter(([, items]) => items.length);
     const mountIcon = (m) => {
       if (!m.source) return "help-circle-outline";
@@ -1338,19 +1445,19 @@ class DockerAppsPanel extends HTMLElement {
     };
 
     const dialog = this._dialog(
-      `Folders & volumes · ${app.name}`,
-      `<div class="muted">Folders on the NAS and Docker volumes the app can use. Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the app.</div>
-       ${names.length > 1 ? `<label>Container</label><select id="service">${names.map((n) => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
+      t("Folders & volumes · {name}", { name: app.name }),
+      `<div class="muted">${t("Folders on the host and Docker volumes the app can use. Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the app.")}</div>
+       ${names.length > 1 ? `<label>${t("Container")}</label><select id="service">${names.map((n) => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
        <div id="mounts"></div>
        <div id="mount-notes"></div>
-       <h3>Add a folder or volume</h3>
+       <h3>${t("Add a folder or volume")}</h3>
        <div class="add">
-         <div class="combo"><input id="source" class="mono" placeholder="Folder on the NAS or Docker volume, e.g. /mnt/nas/media" autocomplete="off"><div class="suggest" hidden></div></div>
-         <input id="target" class="mono" placeholder="Path in the app, e.g. /media">
-         <div class="row"><label class="check grow"><input type="checkbox" id="read-only"> Read-only</label>
-           <button class="btn" data-r="add">${icon("plus")} Add</button></div>
+         <div class="combo"><input id="source" class="mono" placeholder="${t("Folder on the host or Docker volume, e.g. /mnt/media")}" autocomplete="off"><div class="suggest" hidden></div></div>
+         <input id="target" class="mono" placeholder="${t("Path in the app, e.g. /media")}">
+         <div class="row"><label class="check grow"><input type="checkbox" id="read-only"> ${t("Read-only")}</label>
+           <button class="btn" data-r="add">${icon("plus")} ${t("Add")}</button></div>
        </div>`,
-      footer("Save", "save"),
+      footer(t("Save"), "save"),
       true,
     );
     const $ = (selector) => dialog.querySelector(selector);
@@ -1363,20 +1470,20 @@ class DockerAppsPanel extends HTMLElement {
             .map(
               (m, index) => `<div class="mount">
                 ${icon(mountIcon(m))}
-                <div class="paths"><div class="mono">${esc(m.source || "(anonymous volume)")}</div>
-                  <div class="muted">in the app: <span class="mono">${esc(m.target)}</span>${m.yours === false ? ` · <span title="Comes with the app">from app</span>` : ""}</div></div>
-                <label class="check" ${m.added ? "" : `title="Remove and add the folder again to change this"`}><input type="checkbox" data-index="${index}"
-                  ${m.read_only ? "checked" : ""} ${m.added ? "" : "disabled"}> Read-only</label>
+                <div class="paths"><div class="mono">${esc(m.source || t("(anonymous volume)"))}</div>
+                  <div class="muted">${t("in the app:")} <span class="mono">${esc(m.target)}</span>${m.yours === false ? ` · <span title="${t("Comes with the app")}">${t("from app")}</span>` : ""}</div></div>
+                <label class="check" ${m.added ? "" : `title="${t("Remove and add the folder again to change this")}"`}><input type="checkbox" data-index="${index}"
+                  ${m.read_only ? "checked" : ""} ${m.added ? "" : "disabled"}> ${t("Read-only")}</label>
                 ${m.yours === false
-                  ? `<span class="icon-btn small" title="Comes with the app, so it stays">${icon("lock-outline")}</span>`
-                  : `<button class="icon-btn small" data-r="remove" data-index="${index}" title="Remove" aria-label="Remove">${icon("delete-outline")}</button>`}
+                  ? `<span class="icon-btn small" title="${t("Comes with the app, so it stays")}">${icon("lock-outline")}</span>`
+                  : `<button class="icon-btn small" data-r="remove" data-index="${index}" title="${t("Remove")}" aria-label="${t("Remove")}">${icon("delete-outline")}</button>`}
               </div>`,
             )
             .join("")
-        : `<div class="empty small">No folders or volumes.</div>`;
+        : `<div class="empty small">${t("No folders or volumes.")}</div>`;
       const seesConfig = haConfig && list.some((m) => m.source && (m.source === haConfig || m.source.startsWith(`${haConfig}/`)));
       $("#mount-notes").innerHTML = seesConfig
-        ? `<div class="banner hold">${icon("alert-outline")}<div class="grow text">The app can read and change your Home Assistant configuration, including <code>secrets.yaml</code>.</div></div>`
+        ? `<div class="banner hold">${icon("alert-outline")}<div class="grow text">${t("The app can read and change your Home Assistant configuration, including <code>secrets.yaml</code>.")}</div></div>`
         : "";
     };
 
@@ -1411,7 +1518,7 @@ class DockerAppsPanel extends HTMLElement {
     const addProblem = (source, target) => {
       if (!source) return "Choose a folder or a volume.";
       if (!target.startsWith("/") || target === "/") return "The path in the app must start with / and can't be / itself.";
-      if (rows[service].some((m) => m.target === target)) return `${target} is already used in this app.`;
+      if (rows[service].some((m) => m.target === target)) return t("{path} is already used in this app.", { path: target });
       return "";
     };
 
@@ -1452,27 +1559,35 @@ class DockerAppsPanel extends HTMLElement {
       }
     };
 
+    // the folder in the fields joins the list; false (with a message) when it can't
+    const addTyped = () => {
+      const source = $("#source").value.trim();
+      const target = $("#target").value.trim() || (source ? defaultTarget(source) : "");
+      const problem = addProblem(source, target);
+      if (problem) {
+        this._toast(t(problem));
+        return false;
+      }
+      rows[service].push({ source, target, read_only: $("#read-only").checked, yours: true, added: true });
+      $("#source").value = "";
+      $("#target").value = "";
+      $("#read-only").checked = false;
+      render();
+      return true;
+    };
+
     render();
     this._dialogAction = async (r, button) => {
       if (r === "remove") {
         rows[service].splice(Number(button.dataset.index), 1);
         render();
       }
-      if (r === "add") {
-        const source = $("#source").value.trim();
-        const target = $("#target").value.trim() || (source ? defaultTarget(source) : "");
-        const problem = addProblem(source, target);
-        if (problem) {
-          this._toast(problem);
-          return;
-        }
-        rows[service].push({ source, target, read_only: $("#read-only").checked, yours: true, added: true });
-        $("#source").value = "";
-        $("#target").value = "";
-        $("#read-only").checked = false;
-        render();
-      }
+      if (r === "add") addTyped();
       if (r !== "save") return;
+      // a folder filled in but not added yet is saved too, not dropped
+      if ($("#source").value.trim() || $("#target").value.trim()) {
+        if (!addTyped()) return;
+      }
       const before = JSON.parse(original);
       const changed = names.filter((name) => JSON.stringify(rows[name]) !== JSON.stringify(before[name]));
       if (!changed.length) {
@@ -1485,7 +1600,7 @@ class DockerAppsPanel extends HTMLElement {
           await this._call("set_volumes", { app: app.key, service: name, volumes });
         }
       });
-      if (saved) this._toast(`${app.name} folders saved`);
+      if (saved) this._toast(t("{name} folders saved", { name: app.name }));
       this._load();
     };
   }
@@ -1503,23 +1618,23 @@ class DockerAppsPanel extends HTMLElement {
       )
       .join("");
     const dialog = this._dialog(
-      `Install ${app.name}`,
+      t("Install {name}", { name: app.name }),
       `<div class="md" id="description"></div>
-       ${app.tips ? `<h3>Notes</h3><div class="md" id="tips"></div>` : ""}
-       ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">Requires ${app.requires.map((r) => `${esc(r.app)}${r.installed ? "" : " (not installed: install it first)"}`).join(", ")}. It is started before this app.</div></div>` : ""}
-       ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later."}</div></div>` : ""}
+       ${app.tips ? `<h3>${t("Notes")}</h3><div class="md" id="tips"></div>` : ""}
+       ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">${esc(t("Requires {apps}. It is started before this app.", { apps: app.requires.map((r) => `${r.app}${r.installed ? "" : ` (${t("not installed: install it first")})`}`).join(", ") }))}</div></div>` : ""}
+       ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${t(app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later.")}</div></div>` : ""}
        ${fold(
-         `Containers · ${app.services.length}${app.services.some((s) => s.optional) ? `, ${app.services.filter((s) => s.optional).length} optional` : ""}`,
+         esc(t(app.services.some((s) => s.optional) ? "Containers · {n}, {optional} optional" : "Containers · {n}", { n: app.services.length, optional: app.services.filter((s) => s.optional).length })),
          serviceList(app.services),
        )}
-       ${app.entities?.length ? fold(`Entities · ${app.entities.length}`, `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(e.platform.replace("_", " "))}</span></li>`).join("")}</ul><div class="muted hint">Added to Home Assistant on the app's device.</div>`) : ""}
-       <label>Name (compose project)</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
-       ${app.web_port ? `<label>Web port</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
+       ${app.entities?.length ? fold(esc(t("Entities · {n}", { n: app.entities.length })), `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(t(e.platform.replace("_", " ")))}</span></li>`).join("")}</ul><div class="muted hint">${t("Added to Home Assistant on the app's device.")}</div>`) : ""}
+       <label>${t("Name (compose project)")}</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
+       ${app.web_port ? `<label>${t("Web port")}</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
        <div id="ports"></div>
        ${fields}
-       ${app.variables.some((v) => v.type === "random") ? `<div class="muted hint">Passwords and secrets are generated.</div>` : ""}
-       <div class="muted hint">Files go to <code>${esc(this._state.apps_root)}/&lt;name&gt;</code>, data to <code>${esc(this._state.data_root)}/&lt;name&gt;</code>.</div>`,
-      footer("Install", "install"),
+       ${app.variables.some((v) => v.type === "random") ? `<div class="muted hint">${t("Passwords and secrets are generated.")}</div>` : ""}
+       <div class="muted hint">${t("Files go to {apps}, data to {data}.", { apps: `<code>${esc(this._state.apps_root)}/&lt;name&gt;</code>`, data: `<code>${esc(this._state.data_root)}/&lt;name&gt;</code>` })}</div>`,
+      footer(t("Install"), "install"),
     );
     markdown(dialog, "#description", app.description || app.tagline);
     markdown(dialog, "#tips", app.tips);
@@ -1538,21 +1653,21 @@ class DockerAppsPanel extends HTMLElement {
       if (ports.web_port_taken && ports.web_port !== ports.requested_web_port) {
         notes.push(
           first
-            ? ["info", `Port ${ports.requested_web_port} is taken, so the free port ${ports.web_port} is filled in.`]
-            : ["bad", `Port ${ports.requested_web_port} is taken. <button class="chip info" data-r="use-port" data-port="${ports.web_port}">Use ${ports.web_port}</button>`],
+            ? ["info", esc(t("Port {port} is taken, so the free port {free} is filled in.", { port: ports.requested_web_port, free: ports.web_port }))]
+            : ["bad", `${esc(t("Port {port} is taken.", { port: ports.requested_web_port }))} <button class="chip info" data-r="use-port" data-port="${ports.web_port}">${esc(t("Use {port}", { port: ports.web_port }))}</button>`],
         );
         blocked = !first;
       } else if (ports.web_port_taken) {
-        notes.push(["bad", `Port ${ports.requested_web_port} is taken. Choose another one.`]);
+        notes.push(["bad", esc(t("Port {port} is taken. Choose another one.", { port: ports.requested_web_port }))]);
         blocked = true;
       }
       // ports besides the web port: reachable on the network, so worth seeing
       const others = (ports.ports || []).filter((p) => p !== ports.web_port && p !== ports.requested_web_port && !ports.busy.includes(p));
       if (others.length) {
-        notes.push(["info", `Exposed port${others.length > 1 ? "s" : ""} ${others.map((p) => `<code>${p}</code>`).join(", ")}`]);
+        notes.push(["info", t(others.length > 1 ? "Exposed ports {ports}" : "Exposed port {ports}", { ports: others.map((p) => `<code>${p}</code>`).join(", ") })]);
       }
       if (ports.busy.length) {
-        notes.push(["bad", `Port ${ports.busy.join(", ")} is used by another app or service, and ${esc(app.name)} needs it, so it can't be installed.`]);
+        notes.push(["bad", esc(t("Port {ports} is used by another app or service, and {name} needs it, so it can't be installed.", { ports: ports.busy.join(", "), name: app.name }))]);
         blocked = true;
       }
       if (ports.name_error) {
@@ -1561,12 +1676,12 @@ class DockerAppsPanel extends HTMLElement {
       } else if (ports.existing_data) {
         notes.push([
           useExisting ? "info" : "bad",
-          `The data folder <code>${esc(ports.existing_data)}</code> already has files. Use them for this app, for data moved from another server or CasaOS? The app gets new passwords, so a database in it may not open with them. Removing the app with its data later deletes this folder.
-           <label class="toggle"><input type="checkbox" id="use-existing" ${useExisting ? "checked" : ""}> Use the existing files</label>`,
+          `${t("The data folder {folder} already has files. Use them for this app, for data moved from another server or CasaOS? The app gets new passwords, so a database in it may not open with them. Removing the app with its data later deletes this folder.", { folder: `<code>${esc(ports.existing_data)}</code>` })}
+           <label class="toggle"><input type="checkbox" id="use-existing" ${useExisting ? "checked" : ""}> ${t("Use the existing files")}</label>`,
         ]);
         blocked = blocked || !useExisting;
       } else if (ports.reinstall) {
-        notes.push(["info", `An earlier install of ${esc(app.name)} is in this folder. It is installed again with its passwords and settings.`]);
+        notes.push(["info", esc(t("An earlier install of {name} is in this folder. It is installed again with its passwords and settings.", { name: app.name }))]);
         // the earlier values replace the store defaults in fields not edited yet
         for (const [key, value] of Object.entries(ports.values || {})) {
           const input = dialog.querySelector(`[data-var="${CSS.escape(key)}"]`);
@@ -1582,8 +1697,8 @@ class DockerAppsPanel extends HTMLElement {
         // access beyond its own folders and ports: the user decides
         notes.push([
           allowAccess ? "info" : "bad",
-          `${esc(app.name)} asks for access to the host:<ul class="list">${ports.access.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>
-           <label class="toggle"><input type="checkbox" id="allow-access" ${allowAccess ? "checked" : ""}> I trust this app with this access</label>`,
+          `${esc(t("{name} asks for access to the host:", { name: app.name }))}<ul class="list">${ports.access.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>
+           <label class="toggle"><input type="checkbox" id="allow-access" ${allowAccess ? "checked" : ""}> ${t("I trust this app with this access")}</label>`,
         ]);
         blocked = blocked || !allowAccess;
       }
@@ -1642,7 +1757,7 @@ class DockerAppsPanel extends HTMLElement {
         this._call("install", { store_app: storeId, name, values, services: chosenServices(dialog), use_existing_data: useExisting && Boolean(lastPorts?.existing_data), allow_host_access: allowAccess && Boolean(lastPorts?.access?.length), allowed_access: lastPorts?.access || [] }, true),
       );
       if (installed) {
-        this._toast(`${app.name} installed`);
+        this._toast(t("{name} installed", { name: app.name }));
         this._setTab("apps");
       }
     };
@@ -1650,12 +1765,12 @@ class DockerAppsPanel extends HTMLElement {
 
   _showLogs(title, keys) {
     const dialog = this._dialog(
-      `Logs · ${title}`,
+      t("Logs · {name}", { name: title }),
       `<div class="toolbar">
          ${keys.length > 1 ? `<select id="log-container">${keys.map((k) => `<option>${esc(k)}</option>`).join("")}</select>` : ""}
-         <label class="toggle"><input type="checkbox" id="log-follow" checked> Follow</label></div>
-       <pre class="logs" id="log-output">Loading…</pre>`,
-      `<button class="btn" data-r="copy">${icon("content-copy")} Copy</button><button class="btn primary" data-r="close">Close</button>`,
+         <label class="toggle"><input type="checkbox" id="log-follow" checked> ${t("Follow")}</label></div>
+       <pre class="logs" id="log-output">${t("Loading…")}</pre>`,
+      `<button class="btn" data-r="copy">${icon("content-copy")} ${t("Copy")}</button><button class="btn primary" data-r="close">${t("Close")}</button>`,
       true,
     );
     const output = dialog.querySelector("#log-output");

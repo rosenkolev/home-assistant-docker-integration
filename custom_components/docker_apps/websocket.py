@@ -15,7 +15,7 @@ from homeassistant.util import dt as dt_util
 from ._compose import ComposeError
 from ._docker_client import DockerError
 from ._models import LABEL_PROJECT, split_image
-from ._definition import parse_definition
+from ._definition import AppDefinition, parse_definition
 from ._store import StoreApp, service_notes
 from ._yaml import safe_load
 from .apps import AppError, mqtt_values
@@ -103,6 +103,10 @@ def ws_state(
                     "health": c.health,
                     "started": c.started_at.isoformat() if c.started_at else None,
                     "restarts": c.restart_count,
+                    "exit_code": c.exit_code,
+                    "finished": c.finished_at.isoformat() if c.finished_at else None,
+                    # why it stopped: Docker's error, else its last log line
+                    "reason": c.error or c.last_log,
                     "cpu": s.cpu_percent if s else None,
                     "memory": s.memory_usage if s else None,
                     "tracked": tracking[c.service or c.name][1],
@@ -127,6 +131,10 @@ def ws_state(
                 # the repository the app was installed from
                 "source": repository_name(runtime, settings.store),
                 "required_by": required_by.get(app.key, []),
+                # the entities the app declares (x-docker-apps)
+                "entities": len(
+                    manager.definitions.get(app.key, AppDefinition()).entities
+                ),
                 "include": settings.include,
                 "exclude": settings.exclude,
                 "upstream": settings.upstream,
