@@ -261,6 +261,10 @@ async def ws_store_app(
         for r in definition.requires
         if r.app
     ]
+    detail["entities"] = [
+        {"key": e.key, "name": e.name, "platform": e.platform}
+        for e in definition.entities.values()
+    ]
     detail["mqtt"] = (
         {"available": bool(mqtt_values(hass, definition.mqtt))}
         if definition.mqtt

@@ -102,6 +102,14 @@ const serviceList = (services) =>
     })
     .join("")}</ul>`;
 
+const ENTITY_ICONS = {
+  sensor: "eye-outline",
+  binary_sensor: "checkbox-marked-circle-outline",
+  button: "gesture-tap-button",
+  number: "ray-vertex",
+  switch: "toggle-switch-outline",
+};
+
 // a warning for apps other apps require
 const requiredBy = (app) =>
   app.required_by?.length ? `<div class="banner error">${icon("alert-outline")}<div class="grow">Required by ${app.required_by.map(esc).join(", ")}: they may stop working.</div></div>` : "";
@@ -1487,6 +1495,7 @@ class DockerAppsPanel extends HTMLElement {
        ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">Requires ${app.requires.map((r) => `${esc(r.app)}${r.installed ? "" : " (not installed: install it first)"}`).join(", ")}. It is started before this app.</div></div>` : ""}
        ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later."}</div></div>` : ""}
        <h3>Containers</h3>${serviceList(app.services)}
+       ${app.entities?.length ? `<h3>Entities</h3><ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(e.platform.replace("_", " "))}</span></li>`).join("")}</ul><div class="muted hint">Added to Home Assistant on the app's device.</div>` : ""}
        ${app.services.some((s) => s.optional) ? `<div class="muted hint">Optional services can be turned on or off later under Optional services….</div>` : ""}
        <label>Name (compose project)</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
        ${app.web_port ? `<label>Web port</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
