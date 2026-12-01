@@ -149,14 +149,12 @@ def choose_service(override: dict, name: str, on: bool, profiled: bool) -> None:
     service that is off by its own profile stays optional once it is on."""
     services = override["services"] = override.get("services") or {}
     spec = services[name] = services.get(name) or {}
-    if not on:
-        spec["profiles"] = [OFF_PROFILE]
-    elif profiled:
-        spec["profiles"] = Reset()
+    # `!reset` also when there is no profile to remove: it records the choice, so
+    # an update doesn't turn a service off that the user turned on
+    spec["profiles"] = Reset() if on else [OFF_PROFILE]
+    if on and profiled:
         own = spec[DEFINITION_KEY] = spec.get(DEFINITION_KEY) or {}
         own["optional"] = True
-    else:
-        spec.pop("profiles", None)
 
 
 def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
@@ -697,7 +695,10 @@ class AppManager:
                 try:
                     definition = (await self.async_load_model(apps[key])).definition
                 except (AppError, ComposeError, OSError) as err:
-                    definition = AppDefinition(problems=[str(err)])
+                    # a file read while it is written: the last good definition
+                    # stays (its entities too), and it is read again next time
+                    _LOGGER.debug("%s: compose files not readable: %s", key, err)
+                    continue
                 self._definition_times[key] = stamp
                 if definition != self.definitions.get(key):
                     self.definitions[key] = definition
@@ -1129,7 +1130,10 @@ class AppManager:
             raise AppError("Home Assistant can't stop its own app")
         self.check_alone(app_key)
         if action in ("start", "restart"):
-            await self._async_start_app(app_key, data, action=action)
+            try:
+                await self._async_start_app(app_key, data, action=action)
+            except ComposeError as err:  # a dependency that is unhealthy or late
+                raise AppError(str(err)) from err
             return
         await asyncio.gather(
             *(self.client.async_container_action(c.id, action) for c in containers)
@@ -1184,14 +1188,15 @@ class AppManager:
         if model is not None:
             await self._async_requirements(app_key, model.definition, data, chain)
         by_service = {c.service: c for c in containers if c.service}
-        try:
-            order = (
-                start_order(model, [s for s in model.services if s in by_service])
-                if model
-                else []
-            )
-        except ComposeError:
-            order = []
+        order = []
+        if model is not None and (
+            wanted := [s for s in model.services if s in by_service]
+        ):
+            try:
+                # dependencies without a container (removed outside) are left out
+                order = [s for s in start_order(model, wanted) if s in by_service]
+            except ComposeError:
+                order = []
         started: dict[str, str] = {}
         for service in order:
             for dep, condition in depends_on(model.services[service]).items():
@@ -1906,10 +1911,11 @@ class AppManager:
         edit: Callable[[dict], None],
         data: DockerData,
         check: Callable[[ComposeModel], None] | None = None,
+        turned_off: set[str] | None = None,
     ) -> None:
         """Edit compose.override.yaml and bring the app up with it; put the file
-        back when that fails. Containers of services that are off afterwards are
-        removed (their data stays)."""
+        back when that fails. The containers of `turned_off` services are removed
+        (their data stays)."""
         path = self.override_path(app)
         if path is None:
             raise AppError(f"{app.key} has no {OVERRIDE_FILE} to keep changes in")
@@ -1940,12 +1946,14 @@ class AppManager:
                 except (ComposeError, DockerError, AppError, OSError) as err:
                     _LOGGER.error("%s can't be put back as it was: %s", app.key, err)
                 raise
-            await self._async_remove_off(model)
+            if turned_off:
+                await self._async_remove_services(model.project, turned_off)
 
-    async def _async_remove_off(self, model: ComposeModel) -> None:
-        """Remove the containers of services turned off; their volumes stay."""
-        for raw in await self.engine.project_containers(model.project):
-            if (raw.get("Labels") or {}).get(LABEL_SERVICE) in model.inactive:
+    async def _async_remove_services(self, project: str, services: set[str]) -> None:
+        """Remove the containers of services turned off; their volumes stay. Other
+        profile services (started with `docker compose --profile`) are left alone."""
+        for raw in await self.engine.project_containers(project):
+            if (raw.get("Labels") or {}).get(LABEL_SERVICE) in services:
                 await self.engine.async_remove(raw["Id"])
 
     # --- MQTT connect ---
@@ -1967,7 +1975,9 @@ class AppManager:
         override = load_yaml(await self._read(path) or "") or {}
         services = override["services"] = override.get("services") or {}
         service = mqtt.get("service") or main or next(iter(definition.services), None)
-        if service is None:
+        if service not in definition.services:
+            # a name the app gets wrong would add a service with no image
+            _LOGGER.warning("MQTT: service %s not found in the app", service)
             return
         spec = services[service] = services.get(service) or {}
         environment = as_mapping(spec.get("environment"))
@@ -2016,15 +2026,7 @@ class AppManager:
                 if not on and not services[name].profiles and name not in chosen
             }
         else:
-            plan = {
-                name: on
-                for name, on in {
-                    **default_choices(definition),
-                    **(wanted or {}),
-                }.items()
-                # on and without a profile: nothing to write
-                if not on or services[name].profiles
-            }
+            plan = {**default_choices(definition), **(wanted or {})}
         if not plan:
             return
         for name, on in plan.items():
@@ -2076,7 +2078,9 @@ class AppManager:
             for name, on in wanted.items():
                 choose_service(override, name, on, name in base.inactive)
 
-        await self._async_change_override(app, edit, data)
+        await self._async_change_override(
+            app, edit, data, turned_off={n for n, on in wanted.items() if not on}
+        )
 
     # --- store ---
 
@@ -2234,6 +2238,8 @@ class AppManager:
                 )
             else:
                 self.installing[app_key] = store_app.id
+            # the update adds to it (new optional services, MQTT): put back on undo
+            original_override = await self._read(override_path) if backup else None
             try:
                 # first, so a folder left by a crash is known as ours
                 await self._write(
@@ -2266,6 +2272,8 @@ class AppManager:
                     raise
                 # an app that keeps no data can always go back
                 if not (started and await self._async_keeps_data(app_key, started)):
+                    if original_override is not None:
+                        await self._write(override_path, original_override)
                     raise await self._async_undo_update(app, backup, data, err) from err
                 # the new package stays and is recorded as installed
                 failure = update_kept(store_app.name, err)

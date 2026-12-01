@@ -136,9 +136,14 @@ _HTTP = vol.All(
             vol.Optional("interval", default=30): vol.All(
                 duration, vol.Range(min=MIN_INTERVAL)
             ),
-            vol.Optional("timeout", default=10): vol.All(duration, vol.Range(min=1)),
+            vol.Optional("timeout"): vol.All(duration, vol.Range(min=1)),
         }
     ),
+    # by default 10s, and shorter than a short interval
+    lambda spec: {
+        **spec,
+        "timeout": spec.get("timeout") or min(10, spec["interval"] - 1),
+    },
     _below("timeout", "interval", "timeout must be shorter than interval"),
 )
 _MQTT = vol.Any(

@@ -54,6 +54,17 @@ async def test__a_required_app_is_started_first(manager):  # noqa: F811
     assert "web" not in manager.busy  # the waiting status is gone
 
 
+async def test__a_dependency_without_a_container_is_left_out(manager):  # noqa: F811
+    await install(manager, DB)
+    await install(manager, WEB)
+    data = await manager.client.async_fetch()
+    cache = next(c for c in data.app_containers("web") if c.service == "cache")
+    await manager.client.async_container_remove(cache.id)
+    manager.client.calls.clear()
+    await manager.async_app_action("web", await manager.client.async_fetch(), "restart")
+    assert [n for a, n in manager.client.calls if a == "restart"] == ["web-web-1"]
+
+
 async def test__a_missing_required_app_stops_the_install(manager):  # noqa: F811
     with pytest.raises(AppError, match="requires db, which is not installed"):
         await install(manager, WEB)

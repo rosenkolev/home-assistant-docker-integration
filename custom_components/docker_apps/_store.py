@@ -684,7 +684,8 @@ def parse_docker_apps_compose(text: str, repo_id: str) -> StoreApp | None:
     app_id = safe_id(
         _text(info.get("id")) or _text(data.get("name")) or str(next(iter(services)))
     )
-    main_name = _text(info.get("main")) or None
+    # a main service the app names wrong is no main service
+    main_name = _text(info.get("main")) if info.get("main") in services else None
     main = services.get(main_name) or next(iter(services.values()))
     main = main if isinstance(main, dict) else {}
     version = _text(info.get("version")) or split_image(_text(main.get("image")))[1]

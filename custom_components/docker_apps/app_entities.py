@@ -160,7 +160,13 @@ class AppHttp:
                     )
                 if resp.content_length and resp.content_length > MAX_RESPONSE:
                     raise HomeAssistantError(f"{self.app_key}: answer too big")
-                raw = await resp.content.read(MAX_RESPONSE + 1)
+                raw = b""
+                # read() returns what has arrived so far: read to the end, at most
+                # MAX_RESPONSE
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    raw += chunk
+                    if len(raw) > MAX_RESPONSE:
+                        break
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(f"{self.app_key} doesn't answer: {err}") from err
         if len(raw) > MAX_RESPONSE:
@@ -234,8 +240,8 @@ class AppEntities:
         self.apps: dict[str, AppHttp] = {}
         # platform: its add callback
         self._adders: dict[Platform, Callable[[list[Entity]], None]] = {}
-        # unique id: (definition, entity)
-        self._added: dict[str, tuple[EntityDefinition, Entity]] = {}
+        # unique id: (app key, definition, entity)
+        self._added: dict[str, tuple[str, EntityDefinition, Entity]] = {}
 
     @callback
     def register(self, platform: Platform, add: Callable[[list[Entity]], None]) -> None:
@@ -270,22 +276,29 @@ class AppEntities:
             self.apps.pop(app_key)
 
         registry = er.async_get(self.hass)
-        for uid, (old, entity) in list(self._added.items()):
+        known = runtime.manager.definitions
+        for uid, (app_key, old, entity) in list(self._added.items()):
             new = wanted.get(uid, (None, None))[1]
             if new == old:
                 continue
             if new is not None and new.platform == old.platform:
                 # the same entity, with a new name, unit or command
                 entity.apply(new)
-                self._added[uid] = (new, entity)
+                self._added[uid] = (app_key, new, entity)
                 if entity.hass is not None:
                     entity.async_write_ha_state()
                 continue
-            # gone, or another platform: removed (a new one is added below)
             self._added.pop(uid)
-            if entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
+            if app_key not in known:
+                # the app is gone for now (recreated, or removed: then its device
+                # goes with its entities): kept in the registry with the user's
+                # names and areas, for when it comes back
+                if entity.hass is not None:
+                    self.hass.async_create_task(entity.async_remove())
+            elif entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
+                # its key is gone, or it is on another platform now (added below)
                 registry.async_remove(entity_id)
-        self._remove_orphans(registry, set(wanted))
+        self._remove_orphans(registry, set(wanted), set(known))
 
         new: dict[Platform, list[Entity]] = {}
         for uid, (app_key, entity_def) in wanted.items():
@@ -293,21 +306,25 @@ class AppEntities:
             if uid in self._added or platform not in self._adders:
                 continue
             entity = ENTITY_CLASSES[platform](self.apps[app_key], entity_def, uid)
-            self._added[uid] = (entity_def, entity)
+            self._added[uid] = (app_key, entity_def, entity)
             new.setdefault(platform, []).append(entity)
         for platform, entities in new.items():
             self._adders[platform](entities)
 
-    def _remove_orphans(self, registry: er.EntityRegistry, wanted: set[str]) -> None:
-        """Declared entities in the registry that no app declares any more, also
-        ones left while Home Assistant was stopped."""
+    def _remove_orphans(
+        self, registry: er.EntityRegistry, wanted: set[str], apps: set[str]
+    ) -> None:
+        """Declared entities in the registry that their app no longer declares,
+        also ones left while Home Assistant was stopped. Only apps whose files were
+        read count: one not read yet keeps its entities."""
         if len(self._adders) < len(ENTITY_CLASSES):
             return  # not every platform is set up yet
+        prefixes = tuple(unique_id(self.entry.entry_id, app, "") for app in apps)
         for entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
             # the integration's own entities have translation keys
             if (
                 entry.translation_key is None
-                and UNIQUE_MARK in entry.unique_id
+                and entry.unique_id.startswith(prefixes)
                 and entry.unique_id not in wanted
             ):
                 registry.async_remove(entry.entity_id)
@@ -331,6 +348,13 @@ class DeclaredEntity(Entity):
         self.entity_def = entity
         self._attr_name = entity.name or entity.key.replace("_", " ").capitalize()
         self._attr_icon = entity.icon
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # available follows the app: it starts and stops with Docker events
+        self.async_on_remove(
+            self.http.runtime.docker.async_add_listener(self.async_write_ha_state)
+        )
 
     @property
     def available(self) -> bool:

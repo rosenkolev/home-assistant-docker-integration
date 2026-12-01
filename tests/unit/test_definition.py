@@ -110,6 +110,14 @@ def test__parse_definition_never_raises():
         assert parse_definition(data).entities == {}
 
 
+def test__a_short_interval_gets_a_shorter_timeout():
+    data = {"x-docker-apps": {"http": {"poll": "/s", "interval": "5s"}}}
+    http = parse_definition(data).http
+    assert (http.interval, http.timeout) == (5, 4)
+    data["x-docker-apps"]["http"]["timeout"] = "5s"
+    assert parse_definition(data).http is None  # not shorter than the interval
+
+
 def test__duration():
     assert duration(30) == 30
     assert duration("5m") == 300

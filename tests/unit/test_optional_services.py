@@ -53,6 +53,31 @@ async def test__install_starts_the_defaults_and_the_choices(manager, tmp_path): 
     assert override["services"]["preview"]["profiles"] == ["off"]
 
 
+async def test__an_update_keeps_a_service_the_user_turned_on(manager):  # noqa: F811
+    await install(manager, preview=True)
+    assert "preview" in services_of(manager)
+    data = await manager.client.async_fetch()
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(COMPOSE, "repo"),
+        app_key="notes",
+        is_update=True,
+        data=data,
+    )
+    assert "preview" in services_of(manager)
+
+
+async def test__settings_leave_profile_services_started_by_hand(manager):  # noqa: F811
+    await install(manager)
+    data = await manager.client.async_fetch()
+    app = data.apps["notes"]
+    # as `docker compose --profile office up` would
+    manager.client.add_container(
+        "notes-office-1", "office:1", project="notes", service="office"
+    )
+    await manager.async_set_environment(app, "web", {"A": "1"}, data)
+    assert "office" in services_of(manager)
+
+
 async def test__required_services_cant_be_turned_off(manager):  # noqa: F811
     with pytest.raises(AppError, match="required"):
         await install(manager, web=False)
