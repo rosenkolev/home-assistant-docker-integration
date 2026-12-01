@@ -92,8 +92,9 @@ const serviceList = (services) =>
         (items || []).map((i) => `<li><span class="muted">${kind}</span> <code>${esc(i.name)}</code>: ${esc(i.description)}</li>`),
       );
       const on = s.on ?? s.enabled;
+      // the switch after the name: names line up, required ones have none
       const name = s.optional
-        ? `<label class="toggle"><input type="checkbox" data-service="${esc(s.name)}" ${on ? "checked" : ""}> <b>${esc(s.name)}</b></label>`
+        ? `<b>${esc(s.name)}</b> <label class="toggle" title="On or off"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)} on" ${on ? "checked" : ""}></label>`
         : `<b>${esc(s.name)}</b>`;
       const needed = s.needed_by?.length ? `<div class="muted">Needed by ${s.needed_by.map(esc).join(", ")}</div>` : "";
       return `<li>${name} <span class="muted mono">${esc(s.image)}</span>
@@ -197,7 +198,7 @@ const STYLE = `
   .text { font-size: 14px; line-height: 1.5; }
   .hint { margin-top: 12px; }
   ul.list { margin: 0; padding-left: 20px; line-height: 1.8; font-size: 14px; }
-  ul.list.services label.toggle { display: inline-flex; margin: 0; }
+  ul.list.services label.toggle { display: inline-flex; margin: 0; vertical-align: middle; }
   ul.list ul.notes { margin: 0 0 4px; padding-left: 16px; line-height: 1.5; font-size: 13px; overflow-wrap: anywhere; }
 
   button.btn { font: inherit; font-size: 14px; padding: 7px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap;
@@ -1529,6 +1530,11 @@ class DockerAppsPanel extends HTMLElement {
       } else if (ports.web_port_taken) {
         notes.push(["bad", `Port ${ports.requested_web_port} is taken. Choose another one.`]);
         blocked = true;
+      }
+      // ports besides the web port: reachable on the network, so worth seeing
+      const others = (ports.ports || []).filter((p) => p !== ports.web_port && p !== ports.requested_web_port && !ports.busy.includes(p));
+      if (others.length) {
+        notes.push(["info", `${esc(app.name)} also opens port${others.length > 1 ? "s" : ""} ${others.join(", ")} on the host, reachable from your network.`]);
       }
       if (ports.busy.length) {
         notes.push(["bad", `Port ${ports.busy.join(", ")} is used by another app or service, and ${esc(app.name)} needs it, so it can't be installed.`]);

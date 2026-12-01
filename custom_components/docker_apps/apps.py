@@ -719,7 +719,10 @@ class AppManager:
                 stamps = []
                 for file in [*app.config_files, f"{app.working_dir}/.env"]:
                     try:
-                        stamps.append(os.stat(self.local_path(file)).st_mtime_ns)
+                        stat = os.stat(self.local_path(file))
+                        # the size too: two saves within one clock tick (about
+                        # 15 ms on Windows) can share a modification time
+                        stamps.append((stat.st_mtime_ns, stat.st_size))
                     except (AppError, OSError):
                         stamps.append(None)
                 result[key] = tuple(stamps)
@@ -2611,6 +2614,8 @@ class AppManager:
             "existing_data": existing_data,
             "reinstall": earlier is not None,
             "access": access,  # to allow in the dialog
+            # every host port the app opens, the web port too
+            "ports": sorted(wanted),
             # the dialog shows these instead of the store defaults; generated
             # secrets are not asked, so they don't leave the server
             "values": {
