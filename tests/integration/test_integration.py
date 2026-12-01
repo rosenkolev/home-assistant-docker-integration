@@ -370,8 +370,8 @@ x-docker-apps:
     jack:
       platform: switch
       value: jack
-      turn_on: { path: /api/jack, body: { on: true } }
-      turn_off: { path: /api/jack, body: { on: false } }
+      turn_on: { path: /api/jack, body: { "on": true } }
+      turn_off: { path: /api/jack, body: { "on": false } }
     temperature:
       platform: sensor
       value: temp

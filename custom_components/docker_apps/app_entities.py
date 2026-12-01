@@ -173,6 +173,10 @@ class AppHttp:
                     self.url(command),
                     json=render_body(command.body, value),
                     allow_redirects=False,
+                    # a connection kept from the last poll may be closed by the
+                    # app meanwhile ("Server disconnected"); a few requests a
+                    # minute don't need it
+                    headers={"Connection": "close"},
                 ) as resp,
             ):
                 if resp.status >= 400:
@@ -199,7 +203,8 @@ class AppHttp:
 
     async def async_poll(self) -> Any:
         if not self.running():
-            raise UpdateFailed(f"{self.app_key} is stopped")
+            # a stopped app is no error: its entities are unavailable meanwhile
+            return None
         try:
             return await self.async_request(
                 Command(path=self.definition.http.poll, method="GET")
@@ -263,6 +268,7 @@ class AppEntities:
         self._adders: dict[Platform, Callable[[list[Entity]], None]] = {}
         # unique id: (app key, definition, entity)
         self._added: dict[str, tuple[str, EntityDefinition, Entity]] = {}
+        self._warned: set[tuple[str, str, str]] = set()
 
     @callback
     def register(self, platform: Platform, add: Callable[[list[Entity]], None]) -> None:
@@ -294,7 +300,12 @@ class AppEntities:
                 if runtime.read_only and Platform(entity.platform) in COMMAND_PLATFORMS:
                     continue
                 if problem := check_entity(entity):
-                    _LOGGER.warning("%s: entity %s left out: %s", app_key, key, problem)
+                    # once, not on every sync
+                    if (app_key, key, problem) not in self._warned:
+                        self._warned.add((app_key, key, problem))
+                        _LOGGER.warning(
+                            "%s: entity %s left out: %s", app_key, key, problem
+                        )
                     continue
                 wanted[unique_id(self.entry.entry_id, app_key, key)] = (app_key, entity)
         for app_key in set(self.apps) - set(runtime.manager.definitions):

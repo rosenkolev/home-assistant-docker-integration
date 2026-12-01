@@ -672,8 +672,11 @@ def _variables(value) -> list[StoreVariable]:
     ]
 
 
-def parse_docker_apps_compose(text: str, repo_id: str) -> StoreApp | None:
-    """A compose file whose `x-docker-apps` holds the app info (a title)."""
+def parse_docker_apps_compose(
+    text: str, repo_id: str, folder: str = ""
+) -> StoreApp | None:
+    """A compose file whose `x-docker-apps` holds the app info (a title). The app
+    id is `id`, else the compose name, else the folder of the file."""
     data = safe_load(text) or {}
     info = _info(data)
     services = data.get("services") if isinstance(data, dict) else None
@@ -682,7 +685,10 @@ def parse_docker_apps_compose(text: str, repo_id: str) -> StoreApp | None:
     if not services:
         return None
     app_id = safe_id(
-        _text(info.get("id")) or _text(data.get("name")) or str(next(iter(services)))
+        _text(info.get("id"))
+        or _text(data.get("name"))
+        or folder
+        or str(next(iter(services)))
     )
     # a main service the app names wrong is no main service
     main_name = _text(info.get("main")) if info.get("main") in services else None
@@ -758,12 +764,18 @@ class StoreParser:
         """(compose data, variables of the store) for an install."""
         raise NotImplementedError
 
-    def _each_compose(self, files: dict[str, str], parse, repo_id: str):
+    def _each_compose(
+        self, files: dict[str, str], parse, repo_id: str, with_path: bool = False
+    ):
         apps = []
         for path, content in files.items():
             if path.rsplit("/", 1)[-1] in self.files:
                 try:
-                    app = parse(content, repo_id)
+                    app = (
+                        parse(content, repo_id, path)
+                        if with_path
+                        else parse(content, repo_id)
+                    )
                 except Exception as err:  # noqa: BLE001
                     # one broken app is left out, the rest of the store loads
                     _LOGGER.debug("App %s left out: %s", path, err)
@@ -851,7 +863,15 @@ class DockerAppsParser(StoreParser):
     files = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
 
     def parse(self, files, repo_id, raw_url):
-        return self._each_compose(files, parse_docker_apps_compose, repo_id)
+        # apps of a store share service names (app, db): the folder names an app
+        return self._each_compose(
+            files,
+            lambda text, repo, path: parse_docker_apps_compose(
+                text, repo, path.rsplit("/", 2)[-2] if path.count("/") else ""
+            ),
+            repo_id,
+            with_path=True,
+        )
 
     def render(self, app, project, data_dir, data_root, values, own_data_folder):
         return render_docker_apps(app, project), {

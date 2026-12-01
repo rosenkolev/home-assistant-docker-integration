@@ -134,6 +134,11 @@ def test__parse_stats_cgroup_v2():
     assert stats.memory_usage == 400
 
 
+def test__parse_stats_of_a_container_that_stopped_meanwhile():
+    stats = parse_stats(None)
+    assert stats.cpu_percent is None and stats.memory_usage is None
+
+
 def test__parse_stats_without_previous_sample():
     stats = parse_stats({"cpu_stats": {}, "precpu_stats": {}, "memory_stats": {}})
     assert stats.cpu_percent is None

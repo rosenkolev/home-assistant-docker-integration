@@ -189,6 +189,7 @@ const STYLE = `
   .text { font-size: 14px; line-height: 1.5; }
   .hint { margin-top: 12px; }
   ul.list { margin: 0; padding-left: 20px; line-height: 1.8; font-size: 14px; }
+  ul.list.services label.toggle { display: inline-flex; margin: 0; }
   ul.list ul.notes { margin: 0 0 4px; padding-left: 16px; line-height: 1.5; font-size: 13px; overflow-wrap: anywhere; }
 
   button.btn { font: inherit; font-size: 14px; padding: 7px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap;

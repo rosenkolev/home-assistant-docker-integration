@@ -204,6 +204,19 @@ def test__parse_archive_uses_the_parser_of_the_kind():
     assert [a.name for a in apps] == ["Bluetooth Speaker"]
 
 
+def test__docker_apps_without_a_name_are_named_by_their_folder():
+    text = "x-docker-apps: {title: A}\nservices: {app: {image: a}}\n"
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+        for folder in ("one", "two"):
+            data = text.encode()
+            info = tarfile.TarInfo(f"store-main/Apps/{folder}/compose.yaml")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
+    assert sorted(a.app_id for a in apps) == ["one", "two"]
+
+
 def test__service_notes_lists_descriptions_of_variables_ports_and_folders():
     data = yaml.safe_load(CASAOS)
     data["services"]["jellyfin"]["x-casaos"] = {

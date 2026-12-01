@@ -63,6 +63,22 @@ def _env_name(value: Any) -> str:
     return text
 
 
+def _body(value: Any) -> Any:
+    """A JSON body; YAML reads unquoted on, off, yes and no as true or false,
+    which as keys would reach the app as "true" or "false"."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise vol.Invalid(
+                    f'key {key!r} is not text: quote it, for example "on"'
+                )
+            _body(item)
+    elif isinstance(value, list):
+        for item in value:
+            _body(item)
+    return value
+
+
 _TEXT = vol.All(vol.Coerce(str), vol.Length(max=MAX_STATE))
 _PORT = vol.All(vol.Coerce(int), vol.Range(1, 65535))
 _COMMAND = vol.Schema(
@@ -73,7 +89,9 @@ _COMMAND = vol.Schema(
         vol.Optional("method", default="POST"): vol.All(
             vol.Upper, vol.In(("GET", "POST", "PUT", "PATCH", "DELETE"))
         ),
-        vol.Optional("body"): vol.Any(dict, list, str, int, float, bool),
+        vol.Optional("body"): vol.All(
+            vol.Any(dict, list, str, int, float, bool), _body
+        ),
     }
 )
 _COMMON = {vol.Optional("name"): _TEXT, vol.Optional("icon"): _TEXT}

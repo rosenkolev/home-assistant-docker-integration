@@ -126,6 +126,16 @@ def test__ports_lists_the_ports_entities_call():
     assert parse_definition(data).ports() == {8780, 9000}
 
 
+def test__a_body_key_yaml_reads_as_a_boolean_is_refused():
+    data = yaml.safe_load(SPEAKER)
+    data["x-docker-apps"]["entities"]["jack"]["turn_on"]["body"] = yaml.safe_load(
+        "{on: true}"
+    )
+    definition = parse_definition(data)
+    assert "jack" not in definition.entities
+    assert any("quote it" in p for p in definition.problems)
+
+
 def test__duration():
     assert duration(30) == 30
     assert duration("5m") == 300

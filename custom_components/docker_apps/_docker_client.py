@@ -441,7 +441,9 @@ def parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def parse_stats(data: dict) -> ContainerStats:
+def parse_stats(data: dict | None) -> ContainerStats:
+    # a container that stops while its stats are read answers with nothing
+    data = data if isinstance(data, dict) else {}
     cpu = data.get("cpu_stats") or {}
     precpu = data.get("precpu_stats") or {}
     cpu_percent = None
