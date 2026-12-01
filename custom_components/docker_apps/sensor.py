@@ -9,7 +9,12 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    Platform,
+    UnitOfInformation,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -58,6 +63,7 @@ async def async_setup_entry(
             AppMemorySensor(runtime.stats, entry, key),
         ],
     )
+    runtime.app_entities.register(Platform.SENSOR, async_add_entities)
 
 
 class AppStatusSensor(AppEntity, SensorEntity):

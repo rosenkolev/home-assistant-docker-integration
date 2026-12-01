@@ -21,6 +21,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from ._docker_client import DockerClient, DockerError
 from ._registry import RegistryClient
+from .app_entities import AppEntities
 from .apps import AppManager
 from .catalog import Catalog, Repository
 from .const import (
@@ -62,9 +63,16 @@ from .entity import (
 from .services import async_register_services
 from .websocket import async_register_websocket
 
-PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH, Platform.UPDATE]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.NUMBER,
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.UPDATE,
+]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_VERSION = "60"
+PANEL_VERSION = "61"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -149,10 +157,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         read_only=config.get(CONF_READ_ONLY, False),
         options=dict(entry.options),
     )
+    runtime.app_entities = AppEntities(hass, entry)
     entry.runtime_data = runtime
 
     await docker.async_config_entry_first_refresh()
     await runtime.stats.async_refresh()
+    await manager.async_refresh_definitions(docker.data)
 
     host = docker.data.host
     dr.async_get(hass).async_get_or_create(
@@ -181,6 +191,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     entry.async_on_unload(
         docker.async_add_listener(lambda: async_update_app_devices(hass, entry))
+    )
+
+    async def refresh_definitions() -> None:
+        if await manager.async_refresh_definitions(docker.data):
+            runtime.app_entities.async_sync()
+
+    entry.async_on_unload(
+        docker.async_add_listener(
+            lambda: entry.async_create_background_task(
+                hass, refresh_definitions(), f"{DOMAIN} definitions"
+            )
+        )
     )
 
     _check_issues(hass, manager)

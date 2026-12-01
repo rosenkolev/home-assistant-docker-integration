@@ -102,6 +102,10 @@ const serviceList = (services) =>
     })
     .join("")}</ul>`;
 
+// a warning for apps other apps require
+const requiredBy = (app) =>
+  app.required_by?.length ? `<div class="banner error">${icon("alert-outline")}<div class="grow">Required by ${app.required_by.map(esc).join(", ")}: they may stop working.</div></div>` : "";
+
 // the switches of serviceList: {service: on}
 const chosenServices = (root) =>
   Object.fromEntries([...root.querySelectorAll("[data-service]")].map((i) => [i.dataset.service, i.checked]));
@@ -840,11 +844,16 @@ class DockerAppsPanel extends HTMLElement {
           if (version) await this._callEntity("update", "install", appInfo, { version });
           break;
         }
+        // through the app's entities: what it requires starts first, its services in order
         case "restart":
+          await this._callEntity("button", "press", appInfo);
+          break;
         case "start":
+          await this._callEntity("switch", "turn_on", appInfo);
+          break;
         case "stop":
-          if (action === "stop" && !(await this._confirm(`Stop ${appInfo.name}?`, "All containers of the app stop.", "Stop"))) break;
-          for (const c of appInfo.containers) await this._call(`container_${action}`, { container: c.key });
+          if (!(await this._confirm(`Stop ${appInfo.name}?`, `All containers of the app stop.${requiredBy(appInfo)}`, "Stop"))) break;
+          await this._callEntity("switch", "turn_off", appInfo);
           break;
         case "recreate":
           if (await this._confirm(`Recreate ${appInfo.name}?`, "All containers are created again from the compose files. Data in volumes stays.", "Recreate")) {
@@ -854,7 +863,7 @@ class DockerAppsPanel extends HTMLElement {
         case "uninstall": {
           const dialog = this._dialog(
             `Remove ${appInfo.name}?`,
-            `<div class="text">The containers and networks of the app are removed.</div>
+            `<div class="text">The containers and networks of the app are removed.${requiredBy(appInfo)}</div>
              ${appInfo.store
                ? `<label class="toggle"><input type="checkbox" id="remove-data"> Also delete the app folder and its data</label>`
                : `<div class="muted hint">The compose files and volumes stay, so it can be started again with <code>docker compose up -d</code>.</div>`}`,
@@ -961,8 +970,13 @@ class DockerAppsPanel extends HTMLElement {
     return !skipped || skipped !== app.update.latest;
   }
 
+  // the app's own entity of a domain, by its translation key: entities the app
+  // declares are on the same device
   _entity(app, domain) {
-    return Object.values(this._hass.entities).find((e) => e.device_id === app.device_id && e.entity_id.startsWith(`${domain}.`));
+    const key = { switch: "power", button: "restart", update: "update", sensor: "status" }[domain];
+    return Object.values(this._hass.entities).find(
+      (e) => e.device_id === app.device_id && e.entity_id.startsWith(`${domain}.`) && e.translation_key === key,
+    );
   }
 
   async _callEntity(domain, service, app, extra = {}) {

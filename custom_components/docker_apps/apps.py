@@ -32,6 +32,7 @@ from ._compose import (
     as_mapping,
     depends_on,
     interpolate,
+    start_order,
     load_model,
     load_yaml,
     is_bind_source,
@@ -40,7 +41,12 @@ from ._compose import (
     untag,
 )
 from ._compose_file import parse_services, update_service_tag
-from ._definition import KEY as DEFINITION_KEY, AppDefinition, parse_definition
+from ._definition import (
+    KEY as DEFINITION_KEY,
+    AppDefinition,
+    parse_definition,
+    requirement_loops,
+)
 from ._docker_client import DockerClient, DockerError, health_from_status
 from ._models import (
     LABEL_HELPER,
@@ -160,6 +166,46 @@ def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
             raise AppError(f"service {name} not found")
         if not on and not services[name]["optional"]:
             raise AppError(f"{name} is required and can't be turned off")
+
+
+HOST_GATEWAY = "host.docker.internal"
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def mqtt_values(hass: HomeAssistant, mqtt: dict[str, str] | None) -> dict[str, str]:
+    """The broker of Home Assistant's MQTT integration, under the variable names
+    the app wants; empty without MQTT. A broker on localhost is Home Assistant's
+    host: for a container that is host.docker.internal (extra_hosts is added)."""
+    if not mqtt:
+        return {}
+    entry = next(iter(hass.config_entries.async_entries("mqtt")), None)
+    broker = (entry.data if entry else {}) or {}
+    if not broker.get("broker"):
+        return {}
+    host = str(broker["broker"])
+    return {
+        mqtt["host"]: HOST_GATEWAY if host in LOOPBACK else host,
+        mqtt["port"]: str(broker.get("port") or 1883),
+        mqtt["username"]: str(broker.get("username") or ""),
+        mqtt["password"]: str(broker.get("password") or ""),
+    }
+
+
+def requirement_met(inspect: dict, healthy: bool) -> bool:
+    """A container of a required app is up, or a one-off (no restart policy) that
+    finished well."""
+    state = inspect.get("State") or {}
+    if not state.get("Running"):
+        policy = ((inspect.get("HostConfig") or {}).get("RestartPolicy") or {}).get(
+            "Name"
+        )
+        return (
+            state.get("Status") == "exited"
+            and state.get("ExitCode") == 0
+            and policy in (None, "", "no")
+        )
+    health = (state.get("Health") or {}).get("Status")
+    return not healthy or health in (None, "healthy")
 
 
 def default_choices(definition: AppDefinition) -> dict[str, bool]:
@@ -510,6 +556,11 @@ class AppManager:
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.apps", private=True
         )
         self._listeners: list[Callable[[], None]] = []
+        # app key -> x-docker-apps definition of its compose files, and the
+        # modification times they were read at
+        self.definitions: dict[str, AppDefinition] = {}
+        self._definition_times: dict[str, tuple] = {}
+        self._definitions_lock = asyncio.Lock()
         self._locks: dict[str, asyncio.Lock] = {}
         self._volumes_cache: tuple[list[dict], float] | None = None
         # runs a background task of the config entry (a reload stops it)
@@ -612,6 +663,45 @@ class AppManager:
         await self._store.async_save(
             {"apps": {key: asdict(value) for key, value in self.settings.items()}}
         )
+
+    async def async_refresh_definitions(self, data: DockerData) -> bool:
+        """Read the definitions of apps whose compose files changed; True when any
+        definition changed. Files are only read again when they were modified."""
+        async with self._definitions_lock:
+            apps = {k: a for k, a in data.apps.items() if a.config_files}
+
+            def times() -> dict[str, tuple]:
+                result = {}
+                for key, app in apps.items():
+                    files = [*app.config_files, f"{app.working_dir}/.env"]
+                    stamps = []
+                    for file in files:
+                        try:
+                            stamps.append(os.stat(self.local_path(file)).st_mtime_ns)
+                        except (AppError, OSError):
+                            stamps.append(None)
+                    result[key] = tuple(stamps)
+                return result
+
+            current = await self.hass.async_add_executor_job(times)
+            changed = set(self.definitions) - set(apps)
+            for key in changed:
+                self.definitions.pop(key, None)
+                self._definition_times.pop(key, None)
+            for key, stamp in current.items():
+                if self._definition_times.get(key) == stamp:
+                    continue
+                try:
+                    definition = (await self.async_load_model(apps[key])).definition
+                except (AppError, ComposeError, OSError) as err:
+                    definition = AppDefinition(problems=[str(err)])
+                self._definition_times[key] = stamp
+                if definition != self.definitions.get(key):
+                    self.definitions[key] = definition
+                    changed.add(key)
+                    for problem in definition.problems:
+                        _LOGGER.warning("%s: x-docker-apps %s", key, problem)
+            return bool(changed)
 
     def add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         self._listeners.append(listener)
@@ -1005,6 +1095,7 @@ class AppManager:
             await self.engine.async_pull(
                 model, services=only, progress=self._progress(app_key, 0, 60)
             )
+        await self._async_requirements(app_key, model.definition, data)
         ha_service = self.self_service(data, app_key)
         skip = {ha_service} if ha_service else set()
         if only is not None:
@@ -1026,16 +1117,188 @@ class AppManager:
     async def async_app_action(
         self, app_key: str, data: DockerData, action: str
     ) -> None:
-        """Start, stop or restart all containers of an app."""
+        """Start, stop or restart all containers of an app. A start or restart
+        first starts what the app requires, then its services in dependency order."""
         containers = data.app_containers(app_key)
         if not containers:
             raise AppError(f"app {app_key} not found")
         if action == "stop" and self.self_service(data, app_key):
             raise AppError("Home Assistant can't stop its own app")
         self.check_alone(app_key)
+        if action in ("start", "restart"):
+            await self._async_start_app(app_key, data, action=action)
+            return
         await asyncio.gather(
             *(self.client.async_container_action(c.id, action) for c in containers)
         )
+
+    # --- dependencies ---
+
+    def find_app(self, name: str, data: DockerData) -> str | None:
+        """An installed app by its name, or by the store app it was installed from."""
+        if name in data.apps:
+            return name
+        return next(
+            (
+                key
+                for key, s in self.settings.items()
+                if key in data.apps and (s.store or {}).get("app_id") == name
+            ),
+            None,
+        )
+
+    def _required_apps(self, definition: AppDefinition, data: DockerData) -> list[str]:
+        return [
+            target
+            for r in definition.requires
+            if r.app and (target := self.find_app(r.app, data))
+        ]
+
+    def required_by(self, data: DockerData) -> dict[str, list[str]]:
+        """Installed app: the apps that require it."""
+        result: dict[str, list[str]] = {}
+        for key, definition in self.definitions.items():
+            for target in self._required_apps(definition, data):
+                result.setdefault(target, []).append(key)
+        return {k: sorted(v) for k, v in result.items()}
+
+    async def _async_start_app(
+        self,
+        app_key: str,
+        data: DockerData,
+        chain: tuple[str, ...] = (),
+        action: str = "start",
+    ) -> None:
+        app = data.apps[app_key]
+        containers = data.app_containers(app_key)
+        model = None
+        if app.config_files:
+            try:
+                model = await self.async_load_model(app)
+            except (AppError, ComposeError, OSError) as err:
+                # an app whose files can't be read still starts, just in no order
+                _LOGGER.debug("%s starts unordered: %s", app_key, err)
+        if model is not None:
+            await self._async_requirements(app_key, model.definition, data, chain)
+        by_service = {c.service: c for c in containers if c.service}
+        try:
+            order = (
+                start_order(model, [s for s in model.services if s in by_service])
+                if model
+                else []
+            )
+        except ComposeError:
+            order = []
+        started: dict[str, str] = {}
+        for service in order:
+            for dep, condition in depends_on(model.services[service]).items():
+                if dep in started:
+                    await self.engine.async_wait_for(started[dep], condition, dep)
+            await self.client.async_container_action(by_service[service].id, action)
+            started[service] = by_service[service].id
+        await asyncio.gather(
+            *(
+                self.client.async_container_action(c.id, action)
+                for c in containers
+                if c.service not in started
+            )
+        )
+
+    async def _async_requirements(
+        self,
+        app_key: str,
+        definition: AppDefinition,
+        data: DockerData | None,
+        chain: tuple[str, ...] = (),
+    ) -> None:
+        """Start or wait for what an app requires, in the order it lists them."""
+        if not definition.requires:
+            return
+        data = data or await self.client.async_fetch()
+        graph = {
+            key: self._required_apps(other, data)
+            for key, other in self.definitions.items()
+        }
+        graph[app_key] = self._required_apps(definition, data)
+        if app_key in requirement_loops(graph):
+            raise AppError(f"{app_key}: apps can't require each other")
+        chain = (*chain, app_key)
+        for requirement in definition.requires:
+            if requirement.port:
+                await self._async_wait_port(app_key, requirement)
+                continue
+            target = self.find_app(requirement.app, data)
+            if target is None:
+                raise AppError(
+                    f"{app_key} requires {requirement.app}, which is not installed"
+                )
+            if target in chain:
+                raise AppError(
+                    f"{' → '.join((*chain, target))}: apps can't require each other"
+                )
+            if not any(c.running for c in data.app_containers(target)):
+                if not requirement.start:
+                    raise AppError(f"{app_key} requires {target}: start it first")
+                await self._async_start_app(target, data, chain)
+            await self._async_wait_app(app_key, target, requirement, data)
+
+    @asynccontextmanager
+    async def _waiting(self, app_key: str, what: str):
+        """Shown on the app card while it waits."""
+        before = self.busy.get(app_key)
+        self.busy[app_key] = f"waiting for {what}"
+        self._notify()
+        try:
+            yield
+        finally:
+            if before is None:
+                self.busy.pop(app_key, None)
+            else:
+                self.busy[app_key] = before
+            self._notify()
+
+    async def _async_wait_app(
+        self, app_key: str, target: str, requirement, data: DockerData
+    ) -> None:
+        healthy = requirement.condition == "healthy"
+        ids = [c.id for c in data.app_containers(target)]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + requirement.timeout
+        async with self._waiting(app_key, target):
+            while True:
+                inspects = [await self.client.async_container_inspect(i) for i in ids]
+                if any(
+                    ((i.get("State") or {}).get("Health") or {}).get("Status")
+                    == "unhealthy"
+                    for i in inspects
+                ):
+                    raise AppError(f"{target}, required by {app_key}, is unhealthy")
+                if all(requirement_met(i, healthy) for i in inspects):
+                    return
+                if loop.time() > deadline:
+                    raise AppError(
+                        f"{target}, required by {app_key}, wasn't "
+                        f"{requirement.condition} after {requirement.timeout} s"
+                    )
+                await asyncio.sleep(2)
+
+    async def _async_wait_port(self, app_key: str, requirement) -> None:
+        host, _, port = requirement.port.rpartition(":")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + requirement.timeout
+        async with self._waiting(app_key, requirement.port):
+            while True:
+                try:
+                    async with asyncio.timeout(3):
+                        _, writer = await asyncio.open_connection(host, int(port))
+                    writer.close()
+                    return
+                except (OSError, TimeoutError):
+                    if loop.time() > deadline:
+                        raise AppError(
+                            f"{requirement.port}, required by {app_key}, doesn't answer"
+                        ) from None
+                await asyncio.sleep(2)
 
     async def async_recreate(self, app: AppInfo, data: DockerData, pull: bool) -> None:
         async with self._operation(app.key, "recreate"):
@@ -1682,6 +1945,48 @@ class AppManager:
             if (raw.get("Labels") or {}).get(LABEL_SERVICE) in model.inactive:
                 await self.engine.async_remove(raw["Id"])
 
+    # --- MQTT connect ---
+
+    async def _async_connect_mqtt(
+        self, path: str, definition: AppDefinition, main: str | None
+    ) -> None:
+        """Give the app's service the broker variables from .env, unless the user
+        set them in the override already. A broker on Home Assistant's own host is
+        reached by an app on a bridge network at host.docker.internal."""
+        mqtt = definition.mqtt
+        if not mqtt or not mqtt_values(self.hass, mqtt):
+            if mqtt:
+                _LOGGER.warning(
+                    "%s wants MQTT, but the MQTT integration is not set up",
+                    definition.info.get("title") or path,
+                )
+            return
+        override = load_yaml(await self._read(path) or "") or {}
+        services = override["services"] = override.get("services") or {}
+        service = mqtt.get("service") or main or next(iter(definition.services), None)
+        if service is None:
+            return
+        spec = services[service] = services.get(service) or {}
+        environment = as_mapping(spec.get("environment"))
+        names = {k: v for k, v in mqtt.items() if k != "service"}
+        if all(name in environment for name in names.values()):
+            return
+        for name in names.values():
+            environment.setdefault(name, f"${{{name}}}")
+        spec["environment"] = environment
+        host = mqtt_values(self.hass, mqtt).get(names["host"])
+        if host == HOST_GATEWAY:
+            hosts = spec.get("extra_hosts") or []
+            if f"{HOST_GATEWAY}:host-gateway" not in hosts:
+                spec["extra_hosts"] = [*hosts, f"{HOST_GATEWAY}:host-gateway"]
+        await self._write(
+            path,
+            OVERRIDE_HEADER
+            + yaml.dump(
+                override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
+            ),
+        )
+
     # --- optional services ---
 
     async def _async_store_choices(
@@ -1857,6 +2162,8 @@ class AppManager:
                 **(earlier or {}),
                 **(values or {}),
             }
+            mqtt = parse_definition(safe_load(store_app.compose)).mqtt
+            values.update(mqtt_values(self.hass, mqtt))
             if not is_update and (
                 missing := [
                     v.label or v.key
@@ -1939,6 +2246,9 @@ class AppManager:
                     )
                 await self._async_store_choices(
                     override_path, definition, services, is_update
+                )
+                await self._async_connect_mqtt(
+                    override_path, definition, store_app.main_service
                 )
                 model = await self.async_load_model(app)
                 await self._async_make_data_folders(model, app_key)

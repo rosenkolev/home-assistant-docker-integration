@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -17,6 +18,9 @@ from ._models import LABEL_HELPER, LABEL_SERVICE, ContainerStats, DiskUsage, Doc
 from .apps import AppManager, AppUpdate
 from .catalog import Catalog
 from .const import _LOGGER, DOMAIN, EVENT_DOCKER
+
+if TYPE_CHECKING:
+    from .app_entities import AppEntities
 
 RECONCILE_INTERVAL = timedelta(seconds=60)
 STATS_INTERVAL = timedelta(seconds=30)
@@ -45,6 +49,8 @@ class DockerAppsRuntime:
     options: dict
     # called with the key of an app whose device was removed
     app_removed: list[Callable[[str], None]] = field(default_factory=list)
+    # entities the apps declare (x-docker-apps)
+    app_entities: AppEntities | None = None
 
 
 type DockerAppsConfigEntry = ConfigEntry[DockerAppsRuntime]

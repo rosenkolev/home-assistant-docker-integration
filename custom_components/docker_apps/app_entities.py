@@ -1,0 +1,442 @@
+"""Entities an app declares in `x-docker-apps.entities`, over its HTTP API.
+
+One poll per app (`http.poll`) feeds its sensors, binary sensors, numbers and
+switches; buttons, numbers and switches send one request to the app and poll again.
+Requests only go to the app's own web port, at the address Home Assistant reaches
+the Docker host by. The poll waits while the app is stopped: its entities are then
+unavailable.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+import aiohttp
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
+from homeassistant.components.button import ButtonEntity
+from homeassistant.components.number import NumberEntity, NumberMode
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
+from homeassistant.util import dt as dt_util
+
+from ._definition import (
+    MAX_STATE,
+    AppDefinition,
+    Command,
+    EntityDefinition,
+    render_body,
+    value_at,
+)
+from .const import _LOGGER, DOMAIN
+from .entity import app_device_info, app_unique_id, app_web
+
+if TYPE_CHECKING:
+    from .coordinator import DockerAppsConfigEntry
+
+# the polled answer is JSON for a few entities: more is refused
+MAX_RESPONSE = 1024 * 1024
+UNIQUE_MARK = "_def_"
+FALSE_TEXTS = {"", "0", "false", "off", "no", "none", "null"}
+COMMAND_PLATFORMS = {Platform.BUTTON, Platform.NUMBER, Platform.SWITCH}
+
+
+def unique_id(entry_id: str, app_key: str, key: str) -> str:
+    return app_unique_id(entry_id, app_key, f"{UNIQUE_MARK.strip('_')}_{key}")
+
+
+def is_on(value: Any) -> bool | None:
+    """True for true, a number other than 0, or a text other than off/false/0."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip().lower() not in FALSE_TEXTS
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return bool(value)
+
+
+def as_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text[:MAX_STATE]
+
+
+def check_entity(entity: EntityDefinition) -> str | None:
+    """Why Home Assistant would refuse the entity: classes and units that don't
+    fit. Checked before it is added, so the other entities still come."""
+    if entity.platform == "sensor":
+        try:
+            device_class = (
+                SensorDeviceClass(entity.device_class) if entity.device_class else None
+            )
+            if entity.state_class:
+                SensorStateClass(entity.state_class)
+        except ValueError as err:
+            return str(err)
+        units = DEVICE_CLASS_UNITS.get(device_class) if device_class else None
+        if units is not None and entity.unit not in units:
+            return f"unit {entity.unit} doesn't fit device class {entity.device_class}"
+    if entity.platform == "binary_sensor" and entity.device_class:
+        try:
+            BinarySensorDeviceClass(entity.device_class)
+        except ValueError as err:
+            return str(err)
+    return None
+
+
+class AppHttp:
+    """The HTTP side of one app: its address, its poll and its commands."""
+
+    def __init__(
+        self, hass: HomeAssistant, entry: DockerAppsConfigEntry, app_key: str
+    ) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.app_key = app_key
+        self.definition = AppDefinition()
+        self.coordinator: DataUpdateCoordinator | None = None
+
+    @property
+    def runtime(self):
+        return self.entry.runtime_data
+
+    def running(self) -> bool:
+        return any(
+            c.running for c in self.runtime.docker.data.app_containers(self.app_key)
+        )
+
+    def base_url(self) -> str:
+        """The app's web port on the Docker host, as Home Assistant reaches it."""
+        http = self.definition.http
+        app = self.runtime.docker.data.apps.get(self.app_key)
+        web = app_web(self.runtime, app) if app else None
+        port = (http.port if http else None) or (web[0] if web else None)
+        if not port:
+            raise HomeAssistantError(f"{self.app_key} has no web port to call")
+        return f"http://{docker_host(self.runtime)}:{port}"
+
+    async def async_request(self, command: Command, value: Any = None) -> Any:
+        timeout = self.definition.http.timeout if self.definition.http else 10
+        body = render_body(command.body, value)
+        session = async_get_clientsession(self.hass)
+        try:
+            async with (
+                asyncio.timeout(timeout),
+                session.request(
+                    command.method,
+                    self.base_url() + command.path,
+                    json=body if body is not None else None,
+                    allow_redirects=False,
+                ) as resp,
+            ):
+                if resp.status >= 400:
+                    raise HomeAssistantError(
+                        f"{self.app_key} answered {resp.status} to {command.path}"
+                    )
+                if resp.content_length and resp.content_length > MAX_RESPONSE:
+                    raise HomeAssistantError(f"{self.app_key}: answer too big")
+                raw = await resp.content.read(MAX_RESPONSE + 1)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(f"{self.app_key} doesn't answer: {err}") from err
+        if len(raw) > MAX_RESPONSE:
+            raise HomeAssistantError(f"{self.app_key}: answer too big")
+        try:
+            return json.loads(raw.decode("utf-8", "replace")) if raw else None
+        except ValueError:
+            return raw.decode("utf-8", "replace")
+
+    async def async_poll(self) -> Any:
+        if not self.running():
+            raise UpdateFailed(f"{self.app_key} is stopped")
+        try:
+            return await self.async_request(
+                Command(path=self.definition.http.poll, method="GET")
+            )
+        except HomeAssistantError as err:
+            raise UpdateFailed(str(err)) from err
+
+    async def async_command(self, command: Command, value: Any = None) -> None:
+        if not self.running():
+            raise HomeAssistantError(f"{self.app_key} is stopped")
+        await self.async_request(command, value)
+        if self.coordinator:
+            await self.coordinator.async_request_refresh()
+
+    def configure(self, definition: AppDefinition) -> None:
+        """Use a new definition; the poll is made or changed to match."""
+        self.definition = definition
+        http = definition.http
+        if not (http and http.poll):
+            self.coordinator = None
+            return
+        interval = timedelta(seconds=http.interval)
+        if self.coordinator is None:
+            self.coordinator = DataUpdateCoordinator(
+                self.hass,
+                _LOGGER,
+                config_entry=self.entry,
+                name=f"{DOMAIN}_{self.app_key}_http",
+                update_interval=interval,
+                update_method=self.async_poll,
+            )
+        else:
+            self.coordinator.update_interval = interval
+
+
+def docker_host(runtime) -> str:
+    """The Docker host as seen from Home Assistant: itself on the host network,
+    else the gateway of its network; outside Docker, the host of the Docker URL."""
+    inspect = runtime.manager.self_inspect
+    if inspect:
+        if (inspect.get("HostConfig") or {}).get("NetworkMode") == "host":
+            return "127.0.0.1"
+        networks = (inspect.get("NetworkSettings") or {}).get("Networks") or {}
+        for network in networks.values():
+            if gateway := (network or {}).get("Gateway"):
+                return gateway
+    url = getattr(runtime.client, "url", "") or ""
+    if url.startswith(("tcp://", "http://", "https://")):
+        return urlparse(url.replace("tcp://", "http://", 1)).hostname or "127.0.0.1"
+    return "127.0.0.1"
+
+
+class AppEntities:
+    """Adds, changes and removes the declared entities of every app."""
+
+    def __init__(self, hass: HomeAssistant, entry: DockerAppsConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.apps: dict[str, AppHttp] = {}
+        # platform: its add callback
+        self._adders: dict[Platform, Callable[[list[Entity]], None]] = {}
+        # unique id: (definition, entity)
+        self._added: dict[str, tuple[EntityDefinition, Entity]] = {}
+
+    @callback
+    def register(self, platform: Platform, add: Callable[[list[Entity]], None]) -> None:
+        self._adders[platform] = add
+        self.async_sync()
+
+    @callback
+    def async_sync(self) -> None:
+        """Match the entities to the definitions of the installed apps."""
+        runtime = self.entry.runtime_data
+        wanted: dict[str, tuple[str, EntityDefinition]] = {}
+        for app_key, definition in runtime.manager.definitions.items():
+            http = self.apps.get(app_key)
+            if definition.entities and http is None:
+                http = self.apps[app_key] = AppHttp(self.hass, self.entry, app_key)
+            if http is None:
+                continue
+            had_poll = http.coordinator is not None
+            http.configure(definition)
+            if http.coordinator is not None and not had_poll:
+                self.entry.async_create_background_task(
+                    self.hass, http.coordinator.async_refresh(), f"{DOMAIN} poll"
+                )
+            for key, entity in definition.entities.items():
+                if runtime.read_only and Platform(entity.platform) in COMMAND_PLATFORMS:
+                    continue
+                if problem := check_entity(entity):
+                    _LOGGER.warning("%s: entity %s left out: %s", app_key, key, problem)
+                    continue
+                wanted[unique_id(self.entry.entry_id, app_key, key)] = (app_key, entity)
+        for app_key in set(self.apps) - set(runtime.manager.definitions):
+            self.apps.pop(app_key)
+
+        registry = er.async_get(self.hass)
+        for uid, (old, entity) in list(self._added.items()):
+            new = wanted.get(uid, (None, None))[1]
+            if new == old:
+                continue
+            if new is not None and new.platform == old.platform:
+                # the same entity, with a new name, unit or command
+                entity.apply(new)
+                self._added[uid] = (new, entity)
+                if entity.hass is not None:
+                    entity.async_write_ha_state()
+                continue
+            # gone, or another platform: removed (a new one is added below)
+            self._added.pop(uid)
+            if entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
+                registry.async_remove(entity_id)
+        self._remove_orphans(registry, set(wanted))
+
+        new: dict[Platform, list[Entity]] = {}
+        for uid, (app_key, entity_def) in wanted.items():
+            platform = Platform(entity_def.platform)
+            if uid in self._added or platform not in self._adders:
+                continue
+            entity = ENTITY_CLASSES[platform](self.apps[app_key], entity_def, uid)
+            self._added[uid] = (entity_def, entity)
+            new.setdefault(platform, []).append(entity)
+        for platform, entities in new.items():
+            self._adders[platform](entities)
+
+    def _remove_orphans(self, registry: er.EntityRegistry, wanted: set[str]) -> None:
+        """Declared entities in the registry that no app declares any more, also
+        ones left while Home Assistant was stopped."""
+        if len(self._adders) < len(ENTITY_CLASSES):
+            return  # not every platform is set up yet
+        for entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
+            # the integration's own entities have translation keys
+            if (
+                entry.translation_key is None
+                and UNIQUE_MARK in entry.unique_id
+                and entry.unique_id not in wanted
+            ):
+                registry.async_remove(entry.entity_id)
+
+
+class DeclaredEntity(Entity):
+    """Base of declared entities: named and placed by the definition."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, http: AppHttp, entity: EntityDefinition, uid: str) -> None:
+        self.http = http
+        self._attr_unique_id = uid
+        app = http.runtime.docker.data.apps.get(http.app_key)
+        if app is not None:
+            self._attr_device_info = app_device_info(http.hass, http.entry, app)
+        self.apply(entity)
+
+    def apply(self, entity: EntityDefinition) -> None:
+        """Take the attributes of a (new) declaration of this entity."""
+        self.entity_def = entity
+        self._attr_name = entity.name or entity.key.replace("_", " ").capitalize()
+        self._attr_icon = entity.icon
+
+    @property
+    def available(self) -> bool:
+        return self.http.running()
+
+    def _value(self) -> Any:
+        coordinator = self.http.coordinator
+        if coordinator is None or coordinator.data is None:
+            return None
+        return value_at(coordinator.data, self.entity_def.value)
+
+
+class PolledEntity(DeclaredEntity, CoordinatorEntity):
+    def __init__(self, http: AppHttp, entity: EntityDefinition, uid: str) -> None:
+        CoordinatorEntity.__init__(self, http.coordinator)
+        DeclaredEntity.__init__(self, http, entity, uid)
+
+    @property
+    def available(self) -> bool:
+        return self.http.running() and self.coordinator.last_update_success
+
+
+class DeclaredSensor(PolledEntity, SensorEntity):
+    def apply(self, entity: EntityDefinition) -> None:
+        super().apply(entity)
+        self._attr_native_unit_of_measurement = entity.unit
+        self._attr_device_class = (
+            SensorDeviceClass(entity.device_class) if entity.device_class else None
+        )
+        self._attr_state_class = (
+            SensorStateClass(entity.state_class) if entity.state_class else None
+        )
+
+    @property
+    def native_value(self) -> Any:
+        value = self._value()
+        if value is None:
+            return None
+        if self.device_class == SensorDeviceClass.TIMESTAMP:
+            return dt_util.parse_datetime(str(value))
+        if self.state_class or self.native_unit_of_measurement:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+        return as_text(value)
+
+
+class DeclaredBinarySensor(PolledEntity, BinarySensorEntity):
+    def apply(self, entity: EntityDefinition) -> None:
+        super().apply(entity)
+        self._attr_device_class = (
+            BinarySensorDeviceClass(entity.device_class)
+            if entity.device_class
+            else None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        return is_on(self._value())
+
+
+class DeclaredButton(DeclaredEntity, ButtonEntity):
+    async def async_press(self) -> None:
+        await self.http.async_command(self.entity_def.press)
+
+
+class DeclaredNumber(PolledEntity, NumberEntity):
+    _attr_mode = NumberMode.AUTO
+
+    def apply(self, entity: EntityDefinition) -> None:
+        super().apply(entity)
+        self._attr_native_min_value = entity.min
+        self._attr_native_max_value = entity.max
+        self._attr_native_step = entity.step
+        self._attr_native_unit_of_measurement = entity.unit
+
+    @property
+    def native_value(self) -> float | None:
+        try:
+            return float(self._value())
+        except (TypeError, ValueError):
+            return None
+
+    async def async_set_native_value(self, value: float) -> None:
+        # whole steps are sent as whole numbers: 40, not 40.0
+        number = int(value) if float(self.entity_def.step).is_integer() else value
+        await self.http.async_command(self.entity_def.set, number)
+
+
+class DeclaredSwitch(PolledEntity, SwitchEntity):
+    @property
+    def is_on(self) -> bool | None:
+        return is_on(self._value())
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.http.async_command(self.entity_def.turn_on)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.http.async_command(self.entity_def.turn_off)
+
+
+ENTITY_CLASSES: dict[Platform, type[DeclaredEntity]] = {
+    Platform.SENSOR: DeclaredSensor,
+    Platform.BINARY_SENSOR: DeclaredBinarySensor,
+    Platform.BUTTON: DeclaredButton,
+    Platform.NUMBER: DeclaredNumber,
+    Platform.SWITCH: DeclaredSwitch,
+}

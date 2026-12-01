@@ -75,6 +75,7 @@ def ws_state(
     updates = runtime.updates.data or {}
     manager = runtime.manager
     devices = dr.async_get(hass)
+    required_by = manager.required_by(data)
 
     apps = []
     for app in sorted(data.apps.values(), key=lambda a: a.key):
@@ -122,6 +123,7 @@ def ws_state(
                 "store": bool(settings.store),
                 # the repository the app was installed from
                 "source": repository_name(runtime, settings.store),
+                "required_by": required_by.get(app.key, []),
                 "include": settings.include,
                 "exclude": settings.exclude,
                 "upstream": settings.upstream,

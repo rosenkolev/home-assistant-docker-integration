@@ -1248,7 +1248,9 @@ class ComposeEngine:
             raise ComposeError(f"image {image} not found")
         return info
 
-    async def _wait_for(self, container_id: str, condition: str, name: str) -> None:
+    async def async_wait_for(
+        self, container_id: str, condition: str, name: str
+    ) -> None:
         if condition == "service_started":
             return
         loop = asyncio.get_running_loop()
@@ -1310,7 +1312,7 @@ class ComposeEngine:
                 progress(f"Starting {name}", index / max(len(order), 1))
             for dep, condition in depends_on(model.services[name]).items():
                 if dep in running:
-                    await self._wait_for(running[dep], condition, dep)
+                    await self.async_wait_for(running[dep], condition, dep)
             if skip and name in skip:
                 # not recreated, but up like the rest of the app (an update of a
                 # stopped app starts it); also there for `network_mode: service:x`

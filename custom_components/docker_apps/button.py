@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -17,6 +18,7 @@ async def async_setup_entry(
     entry: DockerAppsConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    entry.runtime_data.app_entities.register(Platform.BUTTON, async_add_entities)
     if entry.runtime_data.read_only:
         return
     async_add_app_entities(

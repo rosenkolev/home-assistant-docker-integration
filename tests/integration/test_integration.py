@@ -346,6 +346,96 @@ async def test__repository_refresh_should_download_again_and_count_the_apps(
     assert (await submit())["reason"] == "not_loaded"
 
 
+ENTITIES = """
+x-docker-apps:
+  http:
+    poll: /api/state
+    port: 8780
+  entities:
+    phone:
+      platform: sensor
+      name: Connected phone
+      value: phone
+    pairing:
+      platform: binary_sensor
+      value: pairing_secs_left
+    pair:
+      platform: button
+      name: Pair new phone
+      press: { path: /api/pair }
+    volume:
+      platform: number
+      value: volume
+      set: { path: /api/volume, body: { volume: "{value}" } }
+    jack:
+      platform: switch
+      value: jack
+      turn_on: { path: /api/jack, body: { on: true } }
+      turn_off: { path: /api/jack, body: { on: false } }
+    temperature:
+      platform: sensor
+      value: temp
+      device_class: temperature
+      unit: kg
+"""
+
+
+async def test__declared_entities_follow_the_compose_file(hass, entry, tmp_path):
+    runtime = entry.runtime_data
+    calls = []
+    state = {"phone": "Pixel", "pairing_secs_left": 30, "volume": 40, "jack": True}
+
+    async def request(self, command, value=None):
+        calls.append((command.method, command.path, value))
+        return state if command.method == "GET" else None
+
+    compose = tmp_path / "apps" / "immich" / "compose.yaml"
+    original = compose.read_text(encoding="utf-8")
+
+    async def write(text):
+        compose.write_text(text, encoding="utf-8", newline="\n")
+        await runtime.manager.async_refresh_definitions(runtime.docker.data)
+        runtime.app_entities.async_sync()
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+
+    def declared() -> dict[str, str]:
+        return {
+            e.unique_id.rsplit("_def_", 1)[1]: e.entity_id
+            for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if "_def_" in e.unique_id
+        }
+
+    with patch(
+        "custom_components.docker_apps.app_entities.AppHttp.async_request", request
+    ):
+        await write(original + ENTITIES)
+        ids = declared()
+        # the sensor with a unit that doesn't fit its class is left out alone
+        assert set(ids) == {"phone", "pairing", "pair", "volume", "jack"}
+        assert hass.states.get(ids["phone"]).state == "Pixel"
+        assert hass.states.get(ids["pairing"]).state == "on"
+        assert hass.states.get(ids["volume"]).state == "40.0"
+        assert hass.states.get(ids["jack"]).state == "on"
+
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": ids["volume"], "value": 55},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "button", "press", {"entity_id": ids["pair"]}, blocking=True
+        )
+        assert ("POST", "/api/volume", 55) in calls
+        assert ("POST", "/api/pair", None) in calls
+
+        # a declaration that goes, goes from the entity registry too
+        await write(original)
+        assert declared() == {}
+
+
 async def test__only_removed_app_devices_can_be_deleted(hass, entry):
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert not any(
