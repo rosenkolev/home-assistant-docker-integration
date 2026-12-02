@@ -300,7 +300,11 @@ async def ws_store_app(
     )
     data = runtime.docker.data
     detail["requires"] = [
-        {"app": r.app, "installed": runtime.manager.find_app(r.app, data) is not None}
+        {
+            "app": r.app,
+            "required": r.required,
+            "installed": runtime.manager.find_app(r.app, data) is not None,
+        }
         for r in definition.requires
         if r.app
     ]

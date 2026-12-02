@@ -1769,11 +1769,15 @@ class DockerAppsPanel extends HTMLElement {
              <input data-var="${esc(v.key)}" type="${inputType[v.type] || "text"}" value="${esc(v.default || "")}" ${v.required ? "required" : ""}>`,
       )
       .join("");
+    // an app required with `required: false` is used only when it is installed
+    const required = (app.requires || []).filter((r) => r.required !== false);
+    const optional = (app.requires || []).filter((r) => r.required === false);
     const dialog = await this._dialog(
       t("Install {name}", { name: app.name }),
       `<div class="md" id="description"></div>
        ${app.tips ? `<h3>${t("Notes")}</h3><div class="md" id="tips"></div>` : ""}
-       ${app.requires?.length ? `<div class="banner ${app.requires.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">${esc(t("Requires {apps}. It is started before this app.", { apps: app.requires.map((r) => `${r.app}${r.installed ? "" : ` (${t("not installed: install it first")})`}`).join(", ") }))}</div></div>` : ""}
+       ${required.length ? `<div class="banner ${required.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">${esc(t("Requires {apps}. It is started before this app.", { apps: required.map((r) => `${r.app}${r.installed ? "" : ` (${t("not installed: install it first")})`}`).join(", ") }))}</div></div>` : ""}
+       ${optional.length ? `<div class="banner">${icon("link-variant")}<div class="grow">${esc(t("Uses {apps} when installed: started before this app.", { apps: optional.map((r) => r.app).join(", ") }))}</div></div>` : ""}
        ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${t(app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later.")}</div></div>` : ""}
        ${fold(
          esc(t(app.services.some((s) => s.optional) ? "Containers · {n}, {optional} optional" : "Containers · {n}", { n: app.services.length, optional: app.services.filter((s) => s.optional).length })),

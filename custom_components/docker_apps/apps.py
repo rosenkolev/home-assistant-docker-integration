@@ -1307,6 +1307,8 @@ class AppManager:
                 await self._async_wait_port(app_key, requirement)
                 continue
             target = self.find_app(requirement.app, data)
+            if target is None and not requirement.required:
+                continue  # used when installed
             if target is None:
                 raise AppError(
                     f"{app_key} requires {requirement.app}, which is not installed"

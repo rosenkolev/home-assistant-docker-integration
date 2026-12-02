@@ -70,6 +70,22 @@ async def test__a_missing_required_app_stops_the_install(manager):  # noqa: F811
         await install(manager, WEB)
 
 
+OPTIONAL_DB = WEB.replace("timeout: 5s", "timeout: 5s\n      required: false")
+
+
+async def test__an_app_not_required_may_be_missing(manager):  # noqa: F811
+    assert await install(manager, OPTIONAL_DB) == "web"
+
+
+async def test__an_app_not_required_starts_first_when_installed(manager):  # noqa: F811
+    await install(manager, DB)
+    await install(manager, OPTIONAL_DB)
+    await manager.async_app_action("db", await manager.client.async_fetch(), "stop")
+    manager.client.calls.clear()
+    await manager.async_app_action("web", await manager.client.async_fetch(), "start")
+    assert started(manager)[0] == "db-db-1"
+
+
 async def test__apps_that_require_each_other_are_refused(manager):  # noqa: F811
     await install(manager, DB)
     await install(manager, WEB)

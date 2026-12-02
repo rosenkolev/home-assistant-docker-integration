@@ -244,6 +244,7 @@ export const TRANSLATIONS = {
     "App ID": "ID на приложението",
     "Notes": "Бележки",
     "Requires {apps}. It is started before this app.": "Изисква {apps}. Стартира се преди това приложение.",
+    "Uses {apps} when installed: started before this app.": "Използва {apps}, ако е инсталирано: стартира се преди това приложение.",
     "not installed: install it first": "не е инсталирано: инсталирайте го първо",
     "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves.": "Свързва се с брокера на MQTT интеграцията: обектите му се появяват в Home Assistant сами.",
     "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later.": "Това приложение добавя обектите си през MQTT. Първо настройте MQTT интеграцията или задайте брокера в приложението по-късно.",

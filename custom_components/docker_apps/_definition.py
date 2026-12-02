@@ -211,6 +211,8 @@ _REQUIRE_APP = vol.Schema(
         vol.Optional("condition", default="started"): vol.In(CONDITIONS),
         vol.Optional("timeout", default=120): vol.All(duration, vol.Range(1, 1800)),
         vol.Optional("start", default=True): bool,
+        # false: used when installed, else the app starts without it
+        vol.Optional("required", default=True): bool,
     }
 )
 _REQUIRE_PORT = vol.Schema(
@@ -281,6 +283,7 @@ class Requirement:
     condition: str = "started"
     timeout: int = 120
     start: bool = True
+    required: bool = True  # false: only when it is installed
 
 
 @dataclass

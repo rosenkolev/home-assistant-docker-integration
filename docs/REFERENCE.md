@@ -135,6 +135,7 @@ x-docker-apps:
       condition: healthy     # started (default) or healthy
       timeout: 2m            # default 2m
       start: true            # start it when it is stopped (default)
+      required: true         # false: used when installed, else the app starts without it
     - port: 192.168.0.10:1883  # must answer before the app starts
 
   mqtt: true                 # the broker of the MQTT integration, see below
@@ -194,7 +195,7 @@ services:
       mosquitto: { condition: service_started, required: false }
 ```
 
-**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. A restart of Home Assistant's own app restarts the Home Assistant container last. The app card shows **waiting for …** meanwhile. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. A restart of Home Assistant's own app restarts the Home Assistant container last. The app card shows **waiting for …** meanwhile. An app with `required: false` (an MQTT broker the app can also find elsewhere) is started first when it is installed; when it isn't, the app starts without it. Apps that require each other are refused. Stopping or removing an app that others require warns first.
 
 **MQTT.** With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`: the service also gets `extra_hosts: [host.docker.internal:host-gateway]` (it replaces the package's own `extra_hosts` of that service). A broken `compose.override.yaml` stops an install or update before any change; fix it first. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
 
