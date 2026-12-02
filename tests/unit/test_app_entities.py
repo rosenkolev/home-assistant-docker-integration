@@ -12,7 +12,13 @@ from custom_components.docker_apps._definition import (
     EntityDefinition,
     parse_definition,
 )
-from custom_components.docker_apps.app_entities import AppHttp, DeclaredButton, is_on
+from custom_components.docker_apps.app_entities import (
+    AppEntities,
+    AppHttp,
+    DeclaredButton,
+    DeclaredSensor,
+    is_on,
+)
 
 
 def app_http(store: dict | None, ports: list[str]) -> AppHttp:
@@ -31,11 +37,16 @@ def app_http(store: dict | None, ports: list[str]) -> AppHttp:
 
 
 def test__a_store_app_calls_its_own_and_allowed_ports_only():
-    http = app_http({"access": [PORT_ACCESS.format(port=8780)]}, ["8081:80/tcp"])
+    http = app_http(
+        {"access": [PORT_ACCESS.format(port=8780)]}, ["8081:80/tcp", "5353:5353/udp"]
+    )
     assert http.url(Command(path="/x", port=8081)) == "http://127.0.0.1:8081/x"
     assert http.url(Command(path="/x", port=8780)) == "http://127.0.0.1:8780/x"
     with pytest.raises(HomeAssistantError, match="may not call port 2375"):
         http.url(Command(path="/x", port=2375))
+    # the calls are HTTP over TCP: a UDP port of the app is not its own TCP port
+    with pytest.raises(HomeAssistantError, match="may not call port 5353"):
+        http.url(Command(path="/x", port=5353))
 
 
 def test__an_app_the_user_wrote_calls_any_port():
@@ -102,3 +113,53 @@ def test__is_on():
     assert is_on("on") and is_on(1) and is_on([1])
     assert not is_on("off") and not is_on("0") and not is_on(0) and not is_on([])
     assert is_on(None) is None
+
+
+def test__an_app_that_starts_is_polled_at_once():
+    http = app_http({}, [])
+    (container,) = http.runtime.docker.data.app_containers("speaker")
+    http.coordinator = SimpleNamespace(async_request_refresh=lambda: "refresh")
+    polls = []
+    entry = SimpleNamespace(
+        async_create_background_task=lambda hass, job, name: polls.append(job)
+    )
+    entities = AppEntities(None, entry)
+    entities.apps["speaker"] = http
+    container.running = False
+    entities.async_poll_started()
+    assert polls == []
+    container.running = True
+    entities.async_poll_started()
+    entities.async_poll_started()  # another Docker event: still running
+    assert polls == ["refresh"]
+    container.running = False
+    entities.async_poll_started()
+    container.running = True
+    entities.async_poll_started()
+    assert polls == ["refresh", "refresh"]
+
+
+def sensor(value, **definition) -> DeclaredSensor:
+    entity = DeclaredSensor.__new__(DeclaredSensor)
+    entity.http = SimpleNamespace(coordinator=SimpleNamespace(data={"v": value}))
+    entity.apply(EntityDefinition(key="v", platform="sensor", value="v", **definition))
+    return entity
+
+
+def test__a_numeric_sensor_shows_no_text():
+    # Home Assistant refuses a text for a numeric device class on every update
+    assert sensor("good", device_class="aqi").native_value is None
+    assert sensor("42", device_class="aqi").native_value == 42.0
+    assert sensor("good", device_class="enum").native_value == "good"
+    assert sensor("good").native_value == "good"
+
+
+async def test__an_entity_dropped_before_it_was_added_removes_itself():
+    tasks = []
+    button = DeclaredButton.__new__(DeclaredButton)
+    button.http = SimpleNamespace()  # no runtime: nothing more is set up
+    button.hass = SimpleNamespace(async_create_task=tasks.append)
+    button.async_remove = lambda: "remove"
+    button.dropped = True
+    await button.async_added_to_hass()
+    assert tasks == ["remove"]

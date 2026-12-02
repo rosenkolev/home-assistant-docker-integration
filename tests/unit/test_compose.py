@@ -13,6 +13,7 @@ from custom_components.docker_apps._compose import (
     merge,
     parse_env_file,
     parse_ports,
+    required_dependencies,
     size_bytes,
     start_order,
 )
@@ -614,3 +615,17 @@ def test__interpolate_checks_the_variable_before_the_operator():
     assert interpolate("${X:+--flag}", {"X": "1"}) == "--flag"
     assert interpolate("${X:+--flag}", {}) == ""
     assert interpolate("${A-b-c}", {}) == "b-c"
+
+
+def test__required_dependencies_leave_out_the_ones_not_required():
+    assert required_dependencies({"depends_on": ["db", "cache"]}) == {"db", "cache"}
+    assert required_dependencies(
+        {
+            "depends_on": {
+                "db": {"condition": "service_healthy", "required": True},
+                "cache": {"required": False},
+                "queue": None,
+            }
+        }
+    ) == {"db", "queue"}
+    assert required_dependencies({}) == set()

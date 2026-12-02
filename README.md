@@ -16,12 +16,14 @@ Manage your Docker apps from Home Assistant, like the Apps page of Home Assistan
 * **Apps panel:** every app (compose project) with status, health, CPU, memory and uptime. Start, stop, restart, open and remove apps.
 * **Logs on demand:** live logs per container, only while you look at them.
 * **Updates:** in **Settings > Updates**. A multi-container app (Immich, ...) is updated as **one package**, with automatic rollback if it doesn't come up healthy. Databases are not updated by surprise.
-* **App store:** install apps from **CasaOS** and **Runtipi** repositories. Secrets are generated for you, and a free web port is picked when the default one is taken.
+* **App store:** install apps from **CasaOS**, **Runtipi** and **Docker Apps** repositories, in your language when the store has it. Secrets are generated for you, and a free web port is picked when the default one is taken.
+* **Optional services and dependencies:** turn an app's optional services on or off; apps start the apps they need first.
+* **App entities:** apps can declare sensors, switches, buttons and numbers from their own API, and get Home Assistant's MQTT broker on install.
 * **App settings:** see and change an app's environment variables and passwords, and add folders or Docker volumes (for example your media or the Home Assistant config) from the panel. Changes survive updates.
-* **Clean-up:** prune unused containers, images, volumes, networks and build cache.
+* **Clean-up:** prune unused containers, images, volumes, networks and build cache, several at once.
 * **App launcher card:** a dashboard card that opens your apps.
 * **Few entities:** about 5 per app, no matter how many containers it has.
-* **Languages:** English and Bulgarian (the Apps panel is in English).
+* **Languages:** English and Bulgarian, also in the Apps panel.
 * **Light:** runs in Home Assistant in Python, on the Docker Engine API. No extra container, no `docker` CLI.
 
 ![App store](./images/store.jpg)

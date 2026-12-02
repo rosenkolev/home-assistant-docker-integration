@@ -46,12 +46,15 @@ def async_register_websocket(hass: HomeAssistant) -> None:
 def repository_name(
     runtime, store: dict | None, language: str | None = None
 ) -> str | None:
-    """Name of the repository a store app came from; it can be removed since."""
+    """Name of the repository a store app came from; None once it is removed."""
     if not store:
         return None
-    return runtime.catalog.name(store.get("repo_id"), language) or (
-        "a removed repository"
-    )
+    return runtime.catalog.name(store.get("repo_id"), language)
+
+
+def repository_removed(runtime, store: dict | None) -> bool:
+    """A store app whose repository is removed since: the panel says so."""
+    return bool(store) and not runtime.catalog.name(store.get("repo_id"))
 
 
 def installed_from(runtime, store: dict | None) -> StoreApp | None:
@@ -136,6 +139,7 @@ def ws_state(
                 "store": bool(settings.store),
                 # the repository the app was installed from
                 "source": repository_name(runtime, settings.store, language),
+                "source_removed": repository_removed(runtime, settings.store),
                 "required_by": required_by.get(app.key, []),
                 # the entities the app declares (x-docker-apps)
                 "entities": len(
@@ -289,7 +293,10 @@ async def ws_store_app(
     detail.update(app.localized(msg.get("language")))
     # parsing YAML takes a while: not in the loop
     detail["services"], definition = await hass.async_add_executor_job(
-        lambda: (service_notes(app.compose), parse_definition(safe_load(app.compose)))
+        lambda: (
+            service_notes(app.compose, msg.get("language")),
+            parse_definition(safe_load(app.compose)),
+        )
     )
     data = runtime.docker.data
     detail["requires"] = [
@@ -372,6 +379,7 @@ def ws_app_about(
             "website": listed.website if listed else None,
             "project": listed.source if listed else None,
             "repository": repository_name(runtime, store, language),
+            "repository_removed": repository_removed(runtime, store),
             "repository_url": repository_page(repository.url) if repository else None,
         },
     )
@@ -416,7 +424,11 @@ async def ws_app_action(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/app/services", vol.Required("app"): str}
+    {
+        vol.Required("type"): f"{DOMAIN}/app/services",
+        vol.Required("app"): str,
+        vol.Optional("language"): str,
+    }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -430,7 +442,7 @@ async def ws_app_services(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
         return
     try:
-        services = await runtime.manager.async_services(app)
+        services = await runtime.manager.async_services(app, msg.get("language"))
     except (AppError, ComposeError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return

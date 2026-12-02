@@ -122,3 +122,19 @@ def test__secrets_volumes_and_other_containers_are_named():
         "Volume driver rclone",
         "Volume share mounts :/export",
     ]
+
+
+def test__a_port_published_only_for_udp_is_access():
+    compose = {
+        "x-docker-apps": {
+            "http": {"poll": "/state", "port": 8080},
+            "entities": {
+                "a": {"platform": "button", "press": {"path": "/a", "port": 5353}}
+            },
+        },
+        "services": {"app": {"image": "demo", "ports": ["8080:80", "5353:5353/udp"]}},
+    }
+    # the entities call over TCP: port 5353/tcp may be another service of the host
+    assert host_access(compose, APP, DATA) == [
+        "Home Assistant calls port 5353 on the host for the app's entities"
+    ]

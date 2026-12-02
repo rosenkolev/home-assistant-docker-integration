@@ -703,6 +703,19 @@ def depends_on(service: dict) -> dict[str, str]:
     }
 
 
+def required_dependencies(service: dict) -> set[str]:
+    """The services a service can't run without; `required: false` marks one that
+    is started first when it is on, and left out when it is off."""
+    value = service.get("depends_on") or {}
+    if isinstance(value, list):
+        return set(value)
+    return {
+        name
+        for name, spec in value.items()
+        if (spec or {}).get("required", True) is not False
+    }
+
+
 def service_networks(model: ComposeModel, service: dict) -> dict[str, dict]:
     """Return {network name in Docker: endpoint config} for a service."""
     if service.get("network_mode"):

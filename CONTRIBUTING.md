@@ -18,6 +18,7 @@ custom_components/docker_apps
   |- _versions.py        #-> "same shape" tag versions
   |- _store.py           #-> store parsers (CasaOS, Runtipi, Docker Apps), normalized StoreApp, rendering
   |- _definition.py      #-> the x-docker-apps block: app info, optional services, requires, MQTT, entities
+  |- _i18n.py            #-> texts given per language (stores, x-docker-apps)
   |- _access.py          #-> host access a store app asks for (shown before an install)
   |- _paths.py           #-> host path <-> Home Assistant container path mapping
   |- _selfupdate.py      #-> one-shot updater for the Home Assistant container

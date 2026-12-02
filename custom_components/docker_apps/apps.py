@@ -37,6 +37,7 @@ from ._compose import (
     load_yaml,
     is_bind_source,
     parse_env_file,
+    required_dependencies,
     split_volume,
     untag,
 )
@@ -157,6 +158,22 @@ def choose_service(override: dict, name: str, on: bool, profiled: bool) -> None:
         own["optional"] = True
 
 
+def parse_override(text: str | None, path: str) -> dict:
+    """compose.override.yaml as a mapping; one the user broke by hand is named, so
+    nothing is changed until it is fixed."""
+    try:
+        override = load_yaml(text or "") or {}
+    except yaml.YAMLError as err:
+        raise AppError(f"{path} is not valid YAML, fix it first: {err}") from err
+    if not isinstance(override, dict) or not isinstance(
+        override.get("services") or {}, dict
+    ):
+        raise AppError(
+            f"{path} must be a mapping with a services mapping, fix it first"
+        )
+    return override
+
+
 def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
     """Only optional services can be turned off."""
     for name, on in wanted.items():
@@ -214,7 +231,7 @@ def app_ready(inspects: list[dict], healthy: bool) -> bool:
     )
 
 
-def service_list(model: ComposeModel) -> list[dict]:
+def service_list(model: ComposeModel, language: str | None = None) -> list[dict]:
     """Each service: what the app says about it, whether it can be turned off,
     whether it is on, and which services that are always on need it."""
     services = model.definition.services
@@ -223,13 +240,14 @@ def service_list(model: ComposeModel) -> list[dict]:
         {
             "name": name,
             "image": spec.get("image"),
-            "description": services[name].description,
+            "description": services[name].text(language),
             "optional": services[name].optional,
             "on": name in model.services,
             "needed_by": sorted(
                 other
                 for other, other_spec in model.services.items()
-                if name in depends_on(other_spec) and not services[other].optional
+                if name in required_dependencies(other_spec)
+                and not services[other].optional
             ),
         }
         for name, spec in specs.items()
@@ -1244,8 +1262,12 @@ class AppManager:
                 order = [s for s in start_order(model, wanted) if s in by_service]
             except ComposeError:
                 order = []
+        # Home Assistant's own container last: restarting it ends this code
+        own = next((c for c in containers if c.id == self.self_container_id), None)
         started: dict[str, str] = {}
         for service in order:
+            if own and by_service[service] is own:
+                continue
             for dep, condition in depends_on(model.services[service]).items():
                 if dep in started:
                     await self.engine.async_wait_for(started[dep], condition, dep)
@@ -1255,9 +1277,11 @@ class AppManager:
             *(
                 self.client.async_container_action(c.id, action)
                 for c in containers
-                if c.service not in started
+                if c.service not in started and c is not own
             )
         )
+        if own:
+            await self.client.async_container_action(own.id, action)
 
     async def _async_requirements(
         self,
@@ -1623,6 +1647,11 @@ class AppManager:
                 copy_file(self.local_path(source), self.local_path(path), self.owner)
 
         await self.hass.async_add_executor_job(restore)
+        if (override := self.override_path(app)) and override not in entry["files"]:
+            # a service the earlier version doesn't have (an optional one turned on)
+            await self._async_drop_gone_services(
+                override, await self._async_package_services(app, override)
+            )
         settings = self.get(app.key)
         if entry.get("store"):
             settings.store = entry["store"]
@@ -2072,7 +2101,7 @@ class AppManager:
 
         def run() -> None:
             local = self.local_path(path)
-            override = load_yaml(read_text(local) or "") or {}
+            override = parse_override(read_text(local), path)
             if edit(override):
                 content = OVERRIDE_HEADER + yaml.dump(
                     override, Dumper=ComposeDumper, sort_keys=False, allow_unicode=True
@@ -2080,6 +2109,17 @@ class AppManager:
                 write_text(local, content, is_private(path), self.owner)
 
         await self.hass.async_add_executor_job(run)
+
+    async def _async_package_services(self, app: AppInfo, override: str) -> set[str]:
+        """The services of an app's compose files, without its override."""
+        services: set[str] = set()
+        for path in app.config_files:
+            if path != override:
+                text = await self._read(path) or ""
+                services.update(
+                    await self.hass.async_add_executor_job(parse_services, text)
+                )
+        return services
 
     async def _async_drop_gone_services(self, path: str, services: set[str]) -> None:
         """An update can drop or rename a service: its settings in the override
@@ -2134,8 +2174,10 @@ class AppManager:
 
         await self._async_edit_override_file(path, edit)
 
-    async def async_services(self, app: AppInfo) -> list[dict]:
-        return service_list(await self.async_load_model(app))
+    async def async_services(
+        self, app: AppInfo, language: str | None = None
+    ) -> list[dict]:
+        return service_list(await self.async_load_model(app), language)
 
     async def async_set_services(
         self, app: AppInfo, wanted: dict[str, bool], data: DockerData
@@ -2310,6 +2352,10 @@ class AppManager:
                         "Choose another port."
                     )
 
+            # a broken override would stop the update halfway: refused before any change
+            await self.hass.async_add_executor_job(
+                parse_override, await self._read(override_path), override_path
+            )
             backup = None
             started: list[str] = []
             failure: UpdateKeptError | None = None

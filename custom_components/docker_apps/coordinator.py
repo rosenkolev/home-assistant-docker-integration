@@ -130,10 +130,12 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
         limit = asyncio.Semaphore(LOG_READS)
 
         async def last(container) -> str | None:
+            # a Docker event can drop the details meanwhile (a restart loop)
+            tty = self._details.get(container.id, {}).get("tty", False)
             try:
                 async with limit:
                     text = await self.client.async_container_logs(
-                        container.id, tail=20, tty=self._details[container.id]["tty"]
+                        container.id, tail=20, tty=tty
                     )
             except (DockerError, aiohttp.ClientError, TimeoutError) as err:
                 # the reason is a help, not worth failing the refresh for
@@ -146,7 +148,8 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
 
         lines = await asyncio.gather(*(last(c) for c in failed))
         for container, line in zip(failed, lines, strict=True):
-            self._details[container.id]["last_log"] = line
+            if (details := self._details.get(container.id)) is not None:
+                details["last_log"] = line
 
     async def async_watch_events(self) -> None:
         """Listen to Docker events forever, reconnecting with a back-off."""

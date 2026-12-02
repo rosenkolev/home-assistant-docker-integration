@@ -16,6 +16,7 @@ from custom_components.docker_apps import (
     config_flow,
     websocket,
 )
+from custom_components.docker_apps._docker_client import DockerError
 from custom_components.docker_apps.catalog import CatalogError
 from custom_components.docker_apps.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -165,6 +166,41 @@ async def test__services(hass, entry):
     assert entry.runtime_data.pruning == 0
 
 
+async def test__prune_removes_volumes_before_containers(hass, entry, docker):
+    runtime = entry.runtime_data
+    pruned = []
+    prune_volumes = runtime.manager.async_prune_volumes
+
+    async def volumes(data):
+        pruned.append("volumes")
+        return await prune_volumes(data)
+
+    async def others(kind, filters=None):
+        pruned.append(kind)
+        return {"SpaceReclaimed": 0}
+
+    runtime.manager.async_prune_volumes = volumes
+    docker.async_prune = others
+    await call(hass, "prune", response=True, kind=["containers", "volumes"])
+    # the volumes of stopped containers removed in the same clean-up stay
+    assert pruned == ["volumes", "containers"]
+
+
+async def test__prune_that_fails_later_raises_unless_the_result_is_read(
+    hass, entry, docker
+):
+    async def fail(kind, filters=None):
+        raise DockerError(500, "a prune operation is already running")
+
+    docker.async_prune = fail
+    # the volumes are removed first, then the containers fail
+    with pytest.raises(HomeAssistantError, match="already running"):
+        await call(hass, "prune", kind=["volumes", "containers"])
+    result = await call(hass, "prune", response=True, kind=["volumes", "containers"])
+    assert "already running" in result["error"]
+    assert entry.runtime_data.pruning == 0
+
+
 async def test__resources_answer_at_once_while_a_clean_up_runs(hass, entry):
     runtime = entry.runtime_data
     connection = MagicMock()
@@ -233,6 +269,26 @@ async def test__state_should_tell_why_a_container_failed(hass, entry, docker):
         c for c in coordinator.data.containers.values() if c.name == "immich_server"
     )
     assert stopped.exit_code == 143 and stopped.last_log is None
+
+
+async def test__a_docker_event_while_a_log_is_read_doesnt_fail_the_refresh(
+    hass, entry, docker
+):
+    server = next(c for c in docker.containers.values() if "server" in c["Names"][0])
+    server.update(State="exited", ExitCode=1)
+    coordinator = entry.runtime_data.docker
+
+    async def logs(id, tail=100, since=None, timestamps=False, tty=False):
+        # a restart policy starts it again while its log is read
+        coordinator._handle_event(
+            {"Action": "start", "Actor": {"ID": id, "Attributes": {"name": "x"}}}
+        )
+        return "Error: database is not reachable\n"
+
+    docker.async_container_logs = logs
+    coordinator._details.clear()  # as the die event does
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
 
 
 async def test__diagnostics(hass, entry):

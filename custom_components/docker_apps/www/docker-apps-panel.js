@@ -23,7 +23,7 @@ const REFRESH_MS = 5000;
 const RETRY_MS = 1000;
 const PRUNE_POLL_MS = 3000;
 // websocket commands that answer in the user's language
-const LOCALIZED = new Set(["state", "store", "store/app", "app/about"]);
+const LOCALIZED = new Set(["state", "store", "store/app", "app/about", "app/services"]);
 const STORE_PAGE = 60;
 const PORT_CHECK_MS = 400; // typing pause before the web port is checked again
 const LOG_LINES_MAX = 5000; // above this the log view keeps only the newest lines
@@ -454,6 +454,7 @@ class DockerAppsPanel extends HTMLElement {
     this._loadSeq = 0; // the newest _load wins; older answers are dropped
     this._pending = new Set(); // keys of actions this page runs (app, container, ...)
     this._logGen = 0; // the newest log subscription wins
+    this._dialogQueue = []; // dialogs waiting for the open one to close
     // Home Assistant can set these before this module has loaded: they are then
     // plain properties that hide the setters below
     for (const prop of ["narrow", "hass"]) {
@@ -507,9 +508,12 @@ class DockerAppsPanel extends HTMLElement {
       }
     };
     document.addEventListener("keydown", this._onKey);
+    // back on the page: a poll or retry stopped while away starts again
+    if (this._resume && this._hass) this._load();
   }
 
   disconnectedCallback() {
+    this._resume = true;
     clearInterval(this._timer);
     clearTimeout(this._retry);
     document.removeEventListener("keydown", this._onKey);
@@ -562,10 +566,7 @@ class DockerAppsPanel extends HTMLElement {
       if (tab === "resources") {
         this._resources = extra;
         // a clean-up from before a refresh: the lists again when it ends
-        if (extra.pruning) {
-          clearTimeout(this._retry);
-          this._retry = setTimeout(() => this._tab === "resources" && this._load(), PRUNE_POLL_MS);
-        }
+        if (extra.pruning) this._loadLater(() => this._tab === "resources" && this._load(), PRUNE_POLL_MS);
       }
       this._error = null;
     } catch (err) {
@@ -573,13 +574,18 @@ class DockerAppsPanel extends HTMLElement {
       // while Home Assistant starts, the connection drops (a bare error code) or
       // Docker Apps isn't loaded yet: keep loading and try again
       if (typeof err === "number" || err.code === "unknown_command") {
-        clearTimeout(this._retry);
-        this._retry = setTimeout(() => this._load(), RETRY_MS);
+        this._loadLater(() => this._load(), RETRY_MS);
         return;
       }
       this._error = err.message || String(err);
     }
     this._renderMain();
+  }
+
+  // a load can end after the panel is gone: no timer then
+  _loadLater(load, ms) {
+    clearTimeout(this._retry);
+    if (this.isConnected) this._retry = setTimeout(load, ms);
   }
 
   _renderShell() {
@@ -772,7 +778,7 @@ class DockerAppsPanel extends HTMLElement {
             ${appIcon}
             <div class="grow">
               <div class="name">${esc(app.name)}</div>
-              <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="${t("Folder")}">${esc(app.key)}</span>` : ""}${app.source ? ` · <span title="${t("Installed from")}">${esc(app.source)}</span>` : ""}</div>
+              <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="${t("Folder")}">${esc(app.key)}</span>` : ""}${app.source || app.source_removed ? ` · <span title="${t("Installed from")}">${esc(app.source || t("a removed repository"))}</span>` : ""}</div>
             </div>
             <span class="chip ${cls}">${icon(STATUS_ICONS[cls] || "circle-outline")}${esc(t(label))}</span>
           </div>
@@ -1045,7 +1051,7 @@ class DockerAppsPanel extends HTMLElement {
           break;
         case "uninstall": {
           const folders = [`${this._state.apps_root}/${app}`, `${this._state.data_root}/${app}`];
-          const dialog = this._dialog(
+          const dialog = await this._dialog(
             t("Remove {name}?", { name: appInfo.name }),
             `<div class="text">${t("The containers and networks of the app are removed.")}${requiredBy(appInfo)}</div>
              ${appInfo.store
@@ -1066,10 +1072,10 @@ class DockerAppsPanel extends HTMLElement {
           break;
         }
         case "logs":
-          this._showLogs(appInfo.name, appInfo.containers.map((c) => c.key));
+          await this._showLogs(appInfo.name, appInfo.containers.map((c) => c.key));
           break;
         case "container-logs":
-          this._showLogs(container, [container]);
+          await this._showLogs(container, [container]);
           break;
         case "container-restart":
           await this._call("container_restart", { container });
@@ -1186,22 +1192,44 @@ class DockerAppsPanel extends HTMLElement {
 
   // --- dialogs ---
 
-  // One dialog element is reused. Buttons carry `data-r`: close and no close the
-  // dialog, every other value goes to this._dialogAction(r, button); closing calls
-  // this._dialogClosed().
+  // One dialog element is reused, one dialog at a time: a dialog asked for while
+  // another is open waits until that one closes. Resolves with the dialog once
+  // shown. Buttons carry `data-r`: close and no close the dialog, every other
+  // value goes to this._dialogAction(r, button); closing calls this._dialogClosed().
   _dialog(title, body, buttons, wide = false) {
+    return new Promise((resolve) => {
+      this._dialogQueue.push(() => resolve(this._showDialog(title, body, buttons, wide)));
+      if (!this._dialogShown) this._dialogQueue.shift()();
+    });
+  }
+
+  _showDialog(title, body, buttons, wide) {
     const dialog = this.shadowRoot.getElementById("dialog");
+    this._dialogShown = true;
     dialog.oninput = dialog.onchange = null;
     this._dialogAction = this._dialogClosed = null;
-    // the close event comes a moment after close(): when the next dialog is open
-    // by then, it belongs to the previous one
+    // while a save runs the dialog stays open
+    dialog.oncancel = (ev) => {
+      if (this._saving) ev.preventDefault();
+    };
+    // the close event comes a moment after close(); the next dialog waits for it
     dialog.onclose = () => {
-      if (!dialog.open) this._dialogClosed?.();
+      // a browser lets a page block Escape only once in a row
+      if (this._saving && this.isConnected) {
+        dialog.showModal();
+        return;
+      }
+      const closed = this._dialogClosed;
+      this._dialogAction = this._dialogClosed = null;
+      this._pendingConfirm?.(false);
+      closed?.();
+      this._dialogShown = false;
+      this._dialogQueue.shift()?.();
     };
     dialog.onclick = (ev) => {
       const button = ev.target.closest("[data-r]");
       const r = button?.dataset.r;
-      if (!r) return;
+      if (!r || this._saving) return;
       if (r === "close" || r === "no") dialog.close();
       else this._dialogAction?.(r, button);
     };
@@ -1226,29 +1254,33 @@ class DockerAppsPanel extends HTMLElement {
     });
   }
 
-  // runs work with the dialog fields locked; the dialog closes on success and
-  // stays open (fields unlocked) when the work fails
+  // runs work with the dialog fields locked and the dialog kept open; it closes
+  // on success and stays open (fields unlocked) when the work fails
   async _save(dialog, button, label, work) {
     // fields disabled before stay disabled afterwards
     const fields = [...dialog.querySelectorAll("input, select, button")].filter((field) => !field.disabled);
     const text = button.textContent;
     fields.forEach((field) => (field.disabled = true));
     button.textContent = t(label);
+    this._saving = true;
     try {
       await work();
-      dialog.close();
-      return true;
     } catch (err) {
       this._showError(err);
       fields.forEach((field) => (field.disabled = false));
       button.textContent = text;
       return false;
+    } finally {
+      this._saving = false;
     }
+    // nothing else could open meanwhile: this is still the save's own dialog
+    dialog.close();
+    return true;
   }
 
   // what to remove, with the space each frees where Docker knows it; resolves the
   // prune kinds chosen, or null
-  _cleanup() {
+  async _cleanup() {
     const disk = this._state?.disk;
     const items = [
       ["containers", "Stopped containers, except stopped apps", null],
@@ -1259,7 +1291,7 @@ class DockerAppsPanel extends HTMLElement {
       ["networks", "Unused networks", null],
       ["build_cache", "Build cache", disk?.build_cache_size],
     ];
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Clean up"),
       `<div class="cleanup">${items
         .map(([kind, text, size]) => `<label class="toggle"><input type="checkbox" data-kind="${kind}" ${kind === "images" ? "checked" : ""}>
@@ -1275,12 +1307,12 @@ class DockerAppsPanel extends HTMLElement {
     });
   }
 
-  _confirm(title, body, label, style = "primary") {
-    const dialog = this._dialog(title, `<div class="text">${body}</div>`, footer(esc(label), "yes", style));
+  async _confirm(title, body, label, style = "primary") {
+    const dialog = await this._dialog(title, `<div class="text">${body}</div>`, footer(esc(label), "yes", style));
     return this._ask(dialog, () => true);
   }
 
-  _confirmUpdate(app) {
+  async _confirmUpdate(app) {
     const update = app.update;
     const changes = update.changes
       .map(
@@ -1305,13 +1337,13 @@ class DockerAppsPanel extends HTMLElement {
           ? `<li>${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</li>`
           : `<li>${t("Only changed containers are recreated.")}</li><li>${t("All containers must become healthy within 5 minutes, otherwise the backup is restored automatically.")}</li>`}
       </ol>`;
-    const dialog = this._dialog(t("Update {name}", { name: app.name }), body, footer(`${icon("arrow-up")} ${t("Update")}`));
+    const dialog = await this._dialog(t("Update {name}", { name: app.name }), body, footer(`${icon("arrow-up")} ${t("Update")}`));
     markdown(dialog, "#release-notes", update.release_notes);
     return this._ask(dialog, () => true);
   }
 
-  _pick(title, text, options) {
-    const dialog = this._dialog(
+  async _pick(title, text, options) {
+    const dialog = await this._dialog(
       title,
       `<div class="muted">${esc(text)}</div><label>${t("Version")}</label><select id="pick">${options.map((o) => `<option>${esc(o)}</option>`).join("")}</select>`,
       footer(t("Roll back")),
@@ -1320,7 +1352,7 @@ class DockerAppsPanel extends HTMLElement {
   }
 
   async _settings(app) {
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Update settings · {name}", { name: app.name }),
       `<label>${t("Upstream compose URL (optional)")}</label>
        <input id="upstream" placeholder="https://github.com/org/app/releases/download/{version}/docker-compose.yml" value="${esc(app.upstream || "")}">
@@ -1346,10 +1378,10 @@ class DockerAppsPanel extends HTMLElement {
     const facts = [
       ["Version", app.version],
       ["Author", about.author],
-      ["Store", about.repository],
+      ["Store", about.repository || (about.repository_removed ? t("a removed repository") : "")],
     ].filter(([, value]) => value);
     const appIcon = app.icon ? `<img class="app-icon big" src="${esc(app.icon)}" alt="">` : `<div class="app-icon big">${icon("layers-outline")}</div>`;
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("About"),
       `<div class="about">
         <div class="about-head">
@@ -1382,7 +1414,7 @@ class DockerAppsPanel extends HTMLElement {
   async _optionalServices(app) {
     const services = await this._ws("app/services", { app: app.key });
     const optional = services.some((s) => s.optional);
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Services · {name}", { name: app.name }),
       `${serviceList(services)}
        <div class="muted hint">${optional
@@ -1458,7 +1490,7 @@ class DockerAppsPanel extends HTMLElement {
       )
       .join("");
     const removed = {};
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Settings & passwords · {name}", { name: app.name }),
       `<div class="muted">${t("Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the changed containers.")}</div>
        ${sections}`,
@@ -1551,7 +1583,7 @@ class DockerAppsPanel extends HTMLElement {
       return m.source.startsWith("/") ? "folder-outline" : "database-outline";
     };
 
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Folders & volumes · {name}", { name: app.name }),
       `<div class="muted">${t("Folders on the host and Docker volumes the app can use. Changes are kept in <code>compose.override.yaml</code>, so they stay after updates. Saving recreates the app.")}</div>
        ${names.length > 1 ? `<label>${t("Container")}</label><select id="service">${names.map((n) => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
@@ -1737,7 +1769,7 @@ class DockerAppsPanel extends HTMLElement {
              <input data-var="${esc(v.key)}" type="${inputType[v.type] || "text"}" value="${esc(v.default || "")}" ${v.required ? "required" : ""}>`,
       )
       .join("");
-    const dialog = this._dialog(
+    const dialog = await this._dialog(
       t("Install {name}", { name: app.name }),
       `<div class="md" id="description"></div>
        ${app.tips ? `<h3>${t("Notes")}</h3><div class="md" id="tips"></div>` : ""}
@@ -1763,6 +1795,7 @@ class DockerAppsPanel extends HTMLElement {
     let lastPorts;
     let lastFirst;
     let useExisting = false;
+    let existingFor = "";
     let allowAccess = false;
     let allowedKey = "[]";
     const showPorts = (ports, first = false) => {
@@ -1790,6 +1823,9 @@ class DockerAppsPanel extends HTMLElement {
         notes.push(["bad", esc(t("Port {ports} is used by another app or service, and {name} needs it, so it can't be installed.", { ports: ports.busy.join(", "), name: app.name }))]);
         blocked = true;
       }
+      // a different folder with files is asked again
+      if ((ports.existing_data || "") !== existingFor) useExisting = false;
+      existingFor = ports.existing_data || "";
       if (ports.name_error) {
         notes.push(["bad", esc(ports.name_error).replace(/`([^`]+)`/g, "<code>$1</code>")]);
         blocked = true;
@@ -1852,7 +1888,11 @@ class DockerAppsPanel extends HTMLElement {
         }
       }, PORT_CHECK_MS);
     };
-    this._dialogClosed = () => clearTimeout(portTimer);
+    // a port check still on its way is dropped
+    this._dialogClosed = () => {
+      clearTimeout(portTimer);
+      portCheck += 1;
+    };
     this._dialogAction = async (r, button) => {
       if (r === "use-port") {
         const input = dialog.querySelector("[data-var=APP_PORT]");
@@ -1883,8 +1923,8 @@ class DockerAppsPanel extends HTMLElement {
     };
   }
 
-  _showLogs(title, keys) {
-    const dialog = this._dialog(
+  async _showLogs(title, keys) {
+    const dialog = await this._dialog(
       t("Logs · {name}", { name: title }),
       `<div class="toolbar">
          ${keys.length > 1 ? `<select id="log-container">${keys.map((k) => `<option>${esc(k)}</option>`).join("")}</select>` : ""}
@@ -1899,24 +1939,31 @@ class DockerAppsPanel extends HTMLElement {
       const gen = this._logGen;
       output.textContent = "";
       let lines = 0;
-      const unsubscribe = await this._hass.connection.subscribeMessage(
-        (msg) => {
-          if (msg.lines) {
-            // the first batch is the tail: always show its end
-            const atBottom = lines === 0 || output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-            output.textContent += `${msg.lines.join("\n").replace(ANSI_CODES, "")}\n`;
-            lines += msg.lines.length;
-            if (lines > LOG_LINES_MAX) {
-              output.textContent = output.textContent.split("\n").slice(-LOG_LINES_KEEP).join("\n");
-              lines = LOG_LINES_KEEP;
+      let unsubscribe;
+      try {
+        unsubscribe = await this._hass.connection.subscribeMessage(
+          (msg) => {
+            if (msg.lines) {
+              // the first batch is the tail: always show its end
+              const atBottom = lines === 0 || output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+              output.textContent += `${msg.lines.join("\n").replace(ANSI_CODES, "")}\n`;
+              lines += msg.lines.length;
+              if (lines > LOG_LINES_MAX) {
+                output.textContent = output.textContent.split("\n").slice(-LOG_LINES_KEEP).join("\n");
+                lines = LOG_LINES_KEEP;
+              }
+              if (atBottom && dialog.querySelector("#log-follow").checked) output.scrollTop = output.scrollHeight;
             }
-            if (atBottom && dialog.querySelector("#log-follow").checked) output.scrollTop = output.scrollHeight;
-          }
-          if (msg.error) output.textContent += `\n[error] ${msg.error}\n`;
-          if (msg.end) output.textContent += "\n[container stopped]\n";
-        },
-        { type: `${DOMAIN}/logs/subscribe`, container: key, tail: 300 },
-      );
+            if (msg.error) output.textContent += `\n[error] ${msg.error}\n`;
+            if (msg.end) output.textContent += "\n[container stopped]\n";
+          },
+          { type: `${DOMAIN}/logs/subscribe`, container: key, tail: 300 },
+        );
+      } catch (err) {
+        // for example a container removed meanwhile
+        if (gen === this._logGen) output.textContent = `[error] ${err.message || String(err)}\n`;
+        return;
+      }
       // another container was chosen, or the dialog closed, while subscribing
       if (gen !== this._logGen) unsubscribe();
       else this._unsubLogs = unsubscribe;

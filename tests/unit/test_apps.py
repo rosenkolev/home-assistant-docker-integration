@@ -506,6 +506,18 @@ async def test__stop_is_refused_for_own_app(setup):
         await manager.async_app_action("immich", data, "stop")
 
 
+async def test__restart_of_own_app_restarts_home_assistant_last(setup):
+    manager, docker, data = setup
+    # valkey starts before the server, which needs it: here it is Home Assistant
+    own = next(c for c in data.app_containers("immich") if c.service == "redis")
+    manager.self_container_id = own.id
+    docker.calls.clear()
+    await manager.async_app_action("immich", data, "restart")
+    restarted = [name for action, name in docker.calls if action == "restart"]
+    assert len(restarted) == 4
+    assert restarted[-1] == own.name
+
+
 async def test__home_assistant_app_changes_alone(setup):
     manager, _, _ = setup
     manager.self_inspect = {"Config": {"Labels": {LABEL_PROJECT: "homeassistant"}}}

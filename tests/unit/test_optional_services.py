@@ -1,10 +1,11 @@
 """Optional services: chosen on install, turned on and off later."""
+# cspell:words Datenbank
 
 import pytest
 
-from custom_components.docker_apps._compose import load_yaml
+from custom_components.docker_apps._compose import load_model, load_yaml
 from custom_components.docker_apps._store import parse_docker_apps_compose
-from custom_components.docker_apps.apps import AppError
+from custom_components.docker_apps.apps import AppError, service_list
 from tests.unit.test_store_install import manager  # noqa: F401 (fixture)
 
 COMPOSE = """
@@ -145,3 +146,94 @@ async def test__services_are_turned_on_and_off_later(manager):  # noqa: F811
     assert services_of(manager) == {"web", "db"}
     with pytest.raises(AppError, match="required"):
         await manager.async_set_services(app, {"web": False}, data)
+
+
+def test__a_service_is_needed_only_by_services_that_require_it():
+    text = """
+services:
+  web:
+    image: notes:1
+    depends_on:
+      db: {condition: service_started}
+      cache: {condition: service_started, required: false}
+  worker:
+    image: worker:1
+    depends_on: [db]
+  db:
+    image: postgres:16
+    x-docker-apps: {optional: true, description: {de: Datenbank, en: Database}}
+  cache:
+    image: redis:7
+    x-docker-apps: {optional: true}
+"""
+    model = load_model("notes", "/apps/notes", {"/apps/notes/compose.yaml": text}, None)
+    listed = {s["name"]: s for s in service_list(model)}
+    assert listed["db"]["needed_by"] == ["web", "worker"]
+    # started first when it is on, left out when it is off
+    assert listed["cache"]["needed_by"] == []
+    assert listed["db"]["description"] == "Database"
+    assert {s["name"]: s for s in service_list(model, "de")}["db"][
+        "description"
+    ] == "Datenbank"
+
+
+V1 = """
+x-docker-apps:
+  title: Notes
+  version: "1"
+services:
+  web:
+    image: notes:1
+"""
+V2 = (
+    V1.replace('version: "1"', 'version: "2"').replace("notes:1", "notes:2")
+    + """  cache:
+    image: redis:7
+    x-docker-apps:
+      optional: true
+"""
+)
+
+
+async def update(apps, text: str) -> None:
+    await apps.async_install_store_app(
+        parse_docker_apps_compose(text, "repo"),
+        app_key="notes",
+        is_update=True,
+        data=await apps.client.async_fetch(),
+    )
+
+
+async def test__a_broken_override_stops_an_update_before_any_change(manager, tmp_path):  # noqa: F811
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(V1, "repo"), data=await manager.client.async_fetch()
+    )
+    folder = tmp_path / "apps" / "notes"
+    (folder / "compose.override.yaml").write_text("services:\n  web: [\n", "utf-8")
+    history = list(manager.get("notes").history)
+    with pytest.raises(AppError, match="compose.override.yaml is not valid YAML"):
+        await update(manager, V2)
+    assert "notes:1" in (folder / "compose.yaml").read_text("utf-8")
+    assert manager.get("notes").history == history
+    assert manager.get("notes").store["version"] == "1"
+
+
+async def test__rollback_drops_a_service_only_the_newer_version_has(manager, tmp_path):  # noqa: F811
+    await manager.async_install_store_app(
+        parse_docker_apps_compose(V1, "repo"), data=await manager.client.async_fetch()
+    )
+    await update(manager, V2)
+    # turned off and on again: the override names the service
+    for on in (False, True):
+        data = await manager.client.async_fetch()
+        await manager.async_set_services(data.apps["notes"], {"cache": on}, data)
+    override_file = tmp_path / "apps" / "notes" / "compose.override.yaml"
+    assert "cache" in load_yaml(override_file.read_text("utf-8"))["services"]
+
+    data = await manager.client.async_fetch()
+    await manager.async_rollback(data.apps["notes"], "1", data)
+    folder = tmp_path / "apps" / "notes"
+    assert "notes:1" in (folder / "compose.yaml").read_text("utf-8")
+    services = load_yaml(override_file.read_text("utf-8")).get("services") or {}
+    assert "cache" not in services
+    assert services_of(manager) == {"web"}

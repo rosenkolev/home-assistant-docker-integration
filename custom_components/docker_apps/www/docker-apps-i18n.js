@@ -69,6 +69,7 @@ export const TRANSLATIONS = {
     "starting": "стартира",
     "Folder": "Папка",
     "Installed from": "Инсталирано от",
+    "a removed repository": "премахнато хранилище",
     "Memory": "Памет",
     "Up since": "Работи от",
     "1 container": "1 контейнер",

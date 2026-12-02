@@ -1,4 +1,4 @@
-<!-- cspell:words Уики -->
+<!-- cspell:words Уики mosquitto -->
 # Docker Apps reference
 
 Details for the [Docker Apps](https://github.com/rosenkolev/home-assistant-docker-integration#readme) integration. To publish your own apps, see [Create your own app repository](create-a-repository.md).
@@ -80,7 +80,7 @@ Add a repository in **Settings > Devices & services > Docker Apps > Add app stor
 
 **Store name.** A repository can name itself: CasaOS in `store-config.json`, Docker Apps in `repository.yaml` (or `store-config.json`), both at the top of the repository. Runtipi repositories have no such file; they are called by their GitHub owner and name.
 
-**Languages.** App names, taglines, descriptions, tips and release notes are shown in the language of your Home Assistant profile when the store has it (CasaOS and Docker Apps stores), else in English.
+**Languages.** App names, taglines, descriptions, tips, release notes and service descriptions are shown in the language of your Home Assistant profile when the store has it (CasaOS and Docker Apps stores), else in English.
 
 Installed apps are plain compose projects in `<apps folder>/<name>/`:
 
@@ -123,8 +123,8 @@ x-docker-apps:
   author: Rosen Kolev
   website: https://github.com/rosenkolev/bluetooth-to-speaker
   source: https://github.com/rosenkolev/bluetooth-to-speaker
-  main: speaker              # the service with the web UI
-  port: "8780"               # its host port
+  main: speaker              # the service with the web UI; its image tag is the version
+  port: "8780"               # default of ${APP_PORT}, or the host port it publishes
   variables:                 # asked on install, written to .env
     - key: BT_NAME
       label: Name that phones show
@@ -178,18 +178,25 @@ services:
   db:
     image: postgres:16
     x-docker-apps:
-      description: Holds the catalog.
+      description: Holds the catalog.   # or one per language
       optional: true         # false (default): always on, no switch
       enabled: true          # false: off after install, can be turned on
 ```
 
 **Store format.** A Docker Apps repository holds one folder per app with a `compose.yaml` whose `x-docker-apps` has a `title`. Compose files use `${APP_DATA_DIR}` for the app's data folder and `${APP_PORT}` for the web port. `title`, `tagline`, `description`, `tips` and `release_notes` can be given per language (`title: {en: Wiki, bg: Уики}`). See [Create your own app repository](create-a-repository.md).
 
-**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on one that is off still starts in Docker Apps; `docker compose` on the host may refuse it.
+**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on an optional one should mark it `required: false` (compose 2.20+): it starts after it when it is on, and alone when it is off, also with `docker compose` on the host. Without it, turning the optional service off asks first, as the other one needs it.
 
-**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. The app card shows **waiting for …** meanwhile. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+```yaml
+services:
+  app:
+    depends_on:
+      mosquitto: { condition: service_started, required: false }
+```
 
-**MQTT.** With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
+**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. A restart of Home Assistant's own app restarts the Home Assistant container last. The app card shows **waiting for …** meanwhile. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+
+**MQTT.** With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`: the service also gets `extra_hosts: [host.docker.internal:host-gateway]` (it replaces the package's own `extra_hosts` of that service). A broken `compose.override.yaml` stops an install or update before any change; fix it first. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
 
 **Entities.** The platforms take only their own keys:
 
@@ -201,7 +208,7 @@ services:
 | `number` | `value`, `set`, `min`, `max`, `step`, `unit`, `admin` |
 | `switch` | `value`, `turn_on`, `turn_off`, `admin` |
 
-All take `name` and `icon`. A command is `{path, port, method, body}`; the method is POST unless set; `{value}` in the body is the number set. Quote the keys `on`, `off`, `yes` and `no` in a body (`{"on": true}`): YAML reads them as true and false, and such a command is refused. Requests go to the address Home Assistant reaches the Docker host at (itself on the host network, else its network's gateway), on the command's `port`, else `http.port`, else the app's web port. A store app may call the ports its containers publish; any other port it names (an app on the host network, a second API port) is listed with its host access on install and only used once the user allows it. Apps you wrote yourself may call any port. One poll per app feeds all its entities; a command polls again at once. While the app is stopped, its entities are unavailable. Values are cut to 255 characters; a unit that doesn't fit the device class leaves that entity out. The unique id is made of the app and the key: renaming the key makes a new entity, and an entity whose key goes away is removed. Everyone can use these entities, except a `button`, `number` or `switch` with `admin: true`: only administrators (and automations and scripts) can use it. To make an entity of a store app admin-only, set `admin: true` for its key under `x-docker-apps.entities` in `compose.override.yaml`. In read-only mode only sensors and binary sensors are added.
+All take `name` and `icon`. A command is `{path, port, method, body}`; the method is POST unless set; `{value}` in the body is the number set. Quote the keys `on`, `off`, `yes` and `no` in a body (`{"on": true}`): YAML reads them as true and false, and such a command is refused. Requests go to the address Home Assistant reaches the Docker host at (itself on the host network, else its network's gateway), on the command's `port`, else `http.port`, else the app's web port. A store app may call the TCP ports its containers publish (a UDP port doesn't count); any other port it names (an app on the host network, a second API port) is listed with its host access on install and only used once the user allows it. Apps you wrote yourself may call any port. One poll per app feeds all its entities; a command polls again at once. While the app is stopped, its entities are unavailable. Values are cut to 255 characters; a unit that doesn't fit the device class leaves that entity out. The unique id is made of the app and the key: renaming the key makes a new entity, and an entity whose key goes away is removed. Everyone can use these entities, except a `button`, `number` or `switch` with `admin: true`: only administrators (and automations and scripts) can use it. To make an entity of a store app admin-only, set `admin: true` for its key under `x-docker-apps.entities` in `compose.override.yaml`. In read-only mode only sensors and binary sensors are added.
 
 ## App launcher card
 
@@ -229,7 +236,7 @@ The card shows each app with **Show in app launcher** turned on (in the app menu
 | `docker_apps.skip_update` | Hide the update of untracked services until a newer version comes (skip a whole app with its update entity) |
 | `docker_apps.recreate` | Bring an app up again from its compose files (optionally pull first) |
 | `docker_apps.container_start` / `_stop` / `_restart` | Control one container |
-| `docker_apps.prune` | One or more kinds in one call, one after another. Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
+| `docker_apps.prune` | One or more kinds in one call, one after another, volumes first: volumes of containers removed in the same call stay. When a later kind fails, the response has `error` (without a response the action fails). Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
 | `docker_apps.check_updates` | Check for updates now (optionally refresh the repositories) |
 | `docker_apps.install` / `docker_apps.uninstall` | Install a store app, or remove an app |
 

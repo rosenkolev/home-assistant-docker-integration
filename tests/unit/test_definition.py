@@ -1,3 +1,4 @@
+# cspell:words Koppeln
 import yaml
 
 from custom_components.docker_apps._definition import (
@@ -115,6 +116,12 @@ def test__parse_definition_never_raises():
         {"services": ["a", "b"]},
     ):
         assert parse_definition(data).entities == {}
+    # a platform that is no text (unhashable) is a problem, not a TypeError
+    for platform in (["button"], {"button": 1}):
+        data = {"x-docker-apps": {"entities": {"a": {"platform": platform}}}}
+        definition = parse_definition(data)
+        assert definition.entities == {}
+        assert any("platform must be one of" in p for p in definition.problems)
 
 
 def test__a_required_port_must_be_a_port():
@@ -126,6 +133,46 @@ def test__a_required_port_must_be_a_port():
     ):
         data = {"x-docker-apps": {"requires": [{"port": port}]}}
         assert bool(parse_definition(data).requires) is ok, port
+
+
+def test__a_wrong_required_port_names_the_port_range():
+    data = {"x-docker-apps": {"requires": [{"port": "db:99999"}]}}
+    (problem,) = parse_definition(data).problems
+    assert "between 1 and 65535" in problem
+    assert "extra keys" not in problem
+
+
+def test__a_number_range_must_be_finite():
+    for key, value in (("min", ".nan"), ("max", ".inf"), ("step", ".inf")):
+        data = yaml.safe_load(SPEAKER)
+        data["x-docker-apps"]["entities"]["volume"][key] = yaml.safe_load(value)
+        definition = parse_definition(data)
+        assert "volume" not in definition.entities, key
+        assert any("is not a number" in p for p in definition.problems), key
+
+
+def test__an_entity_name_per_language_is_its_english_name():
+    data = yaml.safe_load(SPEAKER)
+    entities = data["x-docker-apps"]["entities"]
+    entities["pair"]["name"] = {"de": "Koppeln", "en": "Pair"}
+    entities["jack"]["name"] = ["Jack"]
+    definition = parse_definition(data)
+    assert definition.entities["pair"].name == "Pair"
+    assert "jack" not in definition.entities
+    assert any(p.startswith("entities.jack") for p in definition.problems)
+
+
+def test__a_service_description_per_language():
+    data = {
+        "services": {
+            "db": {"x-docker-apps": {"description": {"de": "Hallo", "en": "Hello"}}}
+        }
+    }
+    db = parse_definition(data).services["db"]
+    assert db.text("de") == "Hallo"
+    assert db.text("de-AT") == "Hallo"
+    # English, and no language, are the English text, not the first one
+    assert db.text("en") == db.text(None) == db.text("fr") == "Hello"
 
 
 def test__a_short_interval_gets_a_shorter_timeout():

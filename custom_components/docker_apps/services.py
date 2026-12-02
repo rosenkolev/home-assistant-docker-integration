@@ -24,7 +24,7 @@ from ._docker_client import DockerError
 from ._models import AppInfo, ContainerInfo
 from .apps import AppError, UpdateKeptError, notify_update_kept
 from .catalog import CatalogError
-from .const import DOMAIN
+from .const import _LOGGER, DOMAIN
 from .coordinator import DockerAppsConfigEntry, DockerAppsRuntime
 from .entity import async_remove_stale_devices
 
@@ -33,14 +33,16 @@ ATTR_CONTAINER = "container"
 MAX_TAIL = 5000
 
 # prune kind -> (Docker resource, filters)
+# in the order they run: volumes before containers, so the volumes of stopped
+# containers removed in the same clean-up stay
 PRUNE = {
+    # one by one, so volumes of installed apps without containers stay
+    "volumes": ("volumes", None),
     # stopped apps (compose projects) stay; containers_apps removes them too
     "containers": ("containers", {"label!": ["com.docker.compose.project"]}),
     "containers_apps": ("containers", None),
     "images": ("images", {"dangling": ["true"]}),
     "images_unused": ("images", {"dangling": ["false"]}),
-    # one by one, so volumes of installed apps without containers stay
-    "volumes": ("volumes", None),
     "networks": ("networks", None),
     "build_cache": ("build", None),
 }
@@ -199,7 +201,7 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def prune(call: ServiceCall) -> ServiceResponse:
         entry, runtime = writable()
-        kinds = call.data["kind"]
+        kinds = [k for k in PRUNE if k in call.data["kind"]]
         total = {"space_reclaimed": 0, "removed": 0}
         # all kinds in one call: a closed or refreshed browser doesn't stop the rest
         runtime.pruning += 1
@@ -210,9 +212,10 @@ def async_register_services(hass: HomeAssistant) -> None:
                     try:
                         result = await _async_prune(runtime, kind)
                     except HomeAssistantError as err:
-                        if index == 0:
+                        if index == 0 or not call.return_response:
                             raise
                         # what was removed before stays removed: say so, and what failed
+                        _LOGGER.warning("Clean-up of %s failed: %s", kind, err)
                         return {**total, "error": str(err)}
                 total["space_reclaimed"] += result["space_reclaimed"]
                 total["removed"] += result["removed"]

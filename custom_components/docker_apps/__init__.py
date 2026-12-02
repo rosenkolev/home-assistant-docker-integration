@@ -72,7 +72,7 @@ PLATFORMS = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_VERSION = "74"
+PANEL_VERSION = "75"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -191,6 +191,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     entry.async_on_unload(
         docker.async_add_listener(lambda: async_update_app_devices(hass, entry))
+    )
+    entry.async_on_unload(
+        docker.async_add_listener(runtime.app_entities.async_poll_started)
     )
 
     async def refresh_definitions() -> None:

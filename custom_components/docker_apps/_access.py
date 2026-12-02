@@ -27,7 +27,8 @@ def approved_ports(access: list[str]) -> set[int]:
 
 
 def published(compose: dict) -> set[int]:
-    """Host ports the services of a compose file publish."""
+    """Host TCP ports the services of a compose file publish (the app's entities
+    call them over HTTP)."""
     ports = set()
     for service in (compose.get("services") or {}).values():
         if not isinstance(service, dict):
@@ -36,7 +37,9 @@ def published(compose: dict) -> set[int]:
             bindings = parse_ports(_list(service.get("ports")))[1]
         except (KeyError, ValueError, TypeError):
             continue
-        for binding in bindings.values():
+        for key, binding in bindings.items():
+            if not key.endswith("/tcp"):
+                continue
             ports.update(
                 int(b["HostPort"]) for b in binding if str(b["HostPort"]).isdigit()
             )

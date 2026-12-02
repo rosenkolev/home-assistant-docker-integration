@@ -27,7 +27,7 @@ my-apps/
     └── compose.yaml    # one app
 ```
 
-* The folder name is the app id, unless `id` is set.
+* The app id is `id`, else the compose `name`, else the folder name.
 * A compose file without `x-docker-apps.title` is skipped.
 
 ## Store name
@@ -61,8 +61,8 @@ x-docker-apps:
   icon: https://example.com/wiki.png
   category: Productivity
   version: "2.5.300"
-  main: wiki            # service with the web UI
-  port: "3080"          # default host port
+  main: wiki            # service with the web UI, its image tag is the version
+  port: "3080"          # default of ${APP_PORT}
   variables:
     - key: DB_PASSWORD
       label: Database password
@@ -77,7 +77,7 @@ x-docker-apps:
 
 ## Languages
 
-`title`, `tagline`, `description`, `tips` and `release_notes` take one text per language. English is the fallback.
+`title`, `tagline`, `description`, `tips`, `release_notes` and a service's `description` take one text per language. English is the fallback.
 
 ```yaml
   tagline:
@@ -94,4 +94,4 @@ CasaOS spelling (`en_US`, `de_DE`) works too.
 1. **Settings > Devices & services > Docker Apps > Add app store repository**, format **Docker Apps**.
 1. Install from **Apps > App store**.
 
-A change to `compose.yaml` reaches users as an update; their `compose.override.yaml` and `.env` stay. Pin image tags, and never change `id` or rename services.
+A change to `compose.yaml` reaches users as an update; their `compose.override.yaml` and `.env` stay. A plain number `version` (`5`) must go up for that. Pin image tags, and never change `id` or rename services.

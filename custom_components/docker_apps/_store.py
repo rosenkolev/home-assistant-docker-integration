@@ -27,6 +27,12 @@ import logging
 import yaml
 
 from ._definition import KEY as DEFINITION_KEY, parse_definition
+from ._i18n import (
+    english as _localized,
+    other_languages as _other_languages,
+    pick_translation,
+    text as _text,
+)
 from ._models import split_image
 from ._yaml import safe_load
 
@@ -229,58 +235,8 @@ def archive_urls(url: str, kind: str) -> list[str]:
     return [archive_url(url)]
 
 
-def _locale(key) -> str:
-    """One spelling of a language: en_US, en-us and EN_us are all en-us."""
-    return str(key).strip().lower().replace("_", "-")
-
-
-def _translations(value) -> dict[str, str]:
-    """{language: text} of a text given per language (CasaOS: {en_US: ..., de_DE:
-    ...}); a plain text has none."""
-    if not isinstance(value, dict):
-        return {}
-    return {_locale(k): text for k, v in value.items() if (text := _text(v))}
-
-
-def _localized(value) -> str:
-    """The English text of a text given per language, else its first."""
-    if not isinstance(value, dict):
-        return _text(value)
-    texts = _translations(value)
-    for locale in ("en-us", "en", "en-gb"):
-        if texts.get(locale):
-            return texts[locale]
-    return next(iter(texts.values()), "")
-
-
-# Home Assistant's Chinese is by script, stores give the country
-_LANGUAGE_ALIASES = {"zh-hans": "zh-cn", "zh-hant": "zh-tw"}
-
-
-def pick_translation(texts: dict[str, str], language: str | None) -> str | None:
-    """The text for a Home Assistant language (de, pt-BR, zh-Hans): the same
-    language and country, else the same language (de matches de-de)."""
-    if not texts or not language:
-        return None
-    wanted = _locale(language)
-    wanted = _LANGUAGE_ALIASES.get(wanted, wanted)
-    if wanted in texts:
-        return texts[wanted]
-    base = wanted.split("-")[0]
-    # de-de before de-at for de: the language's own country first
-    for key in (base, f"{base}-{base}"):
-        if key in texts:
-            return texts[key]
-    return next((t for k, t in texts.items() if k.split("-")[0] == base), None)
-
-
 # texts of a store app a store can give per language
 TRANSLATED = ("name", "tagline", "description", "tips", "release_notes")
-
-
-def _other_languages(value, english: str) -> dict[str, str]:
-    """The translations of a text that differ from its English text."""
-    return {k: t for k, t in _translations(value).items() if t != english}
 
 
 # --- store fields: cleaned to their type, a store can hold anything ---
@@ -290,13 +246,6 @@ FIELD_TYPES = {
     "text", "password", "email", "number", "fqdn", "ip", "fqdnip", "url",
     "random", "boolean",
 }  # fmt: skip
-
-
-def _text(value) -> str:
-    """Text, from a number too; anything else (a list, an object) is no text."""
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return ""
-    return str(value)
 
 
 def _texts(value) -> list[str]:
@@ -469,7 +418,7 @@ def render_casaos(
     return safe_load(text)
 
 
-def service_notes(compose: str | None) -> list[dict]:
+def service_notes(compose: str | None, language: str | None = None) -> list[dict]:
     """Each service with its image and the notes a store gives for it: a
     description (`x-docker-apps`), and what its variables, ports and folders are
     for (CasaOS `x-casaos`). Installs drop these keys, so they come from the store."""
@@ -501,7 +450,7 @@ def service_notes(compose: str | None) -> list[dict]:
             {
                 "name": str(name),
                 "image": _text(spec.get("image")),
-                "description": own.description,
+                "description": own.text(language),
                 "optional": own.optional,
                 "enabled": own.enabled,
                 **notes,
@@ -813,13 +762,17 @@ def parse_docker_apps_compose(
         or str(next(iter(services)))
     )
     # a main service the app names wrong is no main service
-    main_name = _text(info.get("main")) if info.get("main") in services else None
+    main_name = name if (name := _text(info.get("main"))) in services else None
     main = services.get(main_name) or next(iter(services.values()))
     main = main if isinstance(main, dict) else {}
     version = _text(info.get("version")) or split_image(_text(main.get("image")))[1]
-    web_port, web_target, web_scheme = web_endpoint(
-        main, _text(info.get("port")).strip(), _text(info.get("scheme")).lower()
-    )
+    # `port` is the default of APP_PORT (`${APP_PORT}:80`), or a port the app
+    # publishes as it is (`8080:80`)
+    port = _text(info.get("port")).strip()
+    scheme = _text(info.get("scheme")).lower()
+    web_port, web_target, web_scheme = web_endpoint(main, "${APP_PORT}", scheme)
+    if web_target is None:
+        web_port, web_target, web_scheme = web_endpoint(main, port, scheme)
     app = StoreApp(
         id=f"{repo_id}.{app_id}",
         repo_id=repo_id,

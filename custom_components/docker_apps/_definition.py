@@ -9,11 +9,14 @@ stays usable.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
 import voluptuous as vol
+
+from ._i18n import english, pick_translation, translations
 
 KEY = "x-docker-apps"
 PLATFORMS = ("sensor", "binary_sensor", "button", "number", "switch")
@@ -85,7 +88,24 @@ def _body(value: Any) -> Any:
     return value
 
 
-_TEXT = vol.All(vol.Coerce(str), vol.Length(max=MAX_STATE))
+def _text(value: Any) -> str:
+    """Text; a text per language gives its English one (entity names and units
+    are not translated)."""
+    if isinstance(value, dict):
+        value = english(value)
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise vol.Invalid("must be text")
+    return str(value)
+
+
+def _number(value: Any) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise vol.Invalid(f"'{value}' is not a number")
+    return number
+
+
+_TEXT = vol.All(_text, vol.Length(max=MAX_STATE))
 _PORT = vol.All(vol.Coerce(int), vol.Range(1, 65535))
 _COMMAND = vol.Schema(
     {
@@ -137,10 +157,10 @@ _ENTITY_SCHEMAS = {
                 vol.Required("platform"): "number",
                 vol.Required("value"): _VALUE,
                 vol.Required("set"): _COMMAND,
-                vol.Optional("min", default=0): vol.Coerce(float),
-                vol.Optional("max", default=100): vol.Coerce(float),
+                vol.Optional("min", default=0): _number,
+                vol.Optional("max", default=100): _number,
                 vol.Optional("step", default=1): vol.All(
-                    vol.Coerce(float), vol.Range(min=0, min_included=False)
+                    _number, vol.Range(min=0, min_included=False)
                 ),
                 vol.Optional("unit"): _TEXT,
             }
@@ -185,22 +205,29 @@ _MQTT = vol.Any(
         | {vol.Optional("service"): vol.Coerce(str)}
     ),
 )
-_REQUIREMENT = vol.Any(
-    vol.Schema(
-        {
-            vol.Required("app"): vol.All(vol.Coerce(str), vol.Length(min=1)),
-            vol.Optional("condition", default="started"): vol.In(CONDITIONS),
-            vol.Optional("timeout", default=120): vol.All(duration, vol.Range(1, 1800)),
-            vol.Optional("start", default=True): bool,
-        }
-    ),
-    vol.Schema(
-        {
-            vol.Required("port"): vol.All(vol.Match(r"^[\w.-]+:\d{1,5}$"), _host_port),
-            vol.Optional("timeout", default=60): vol.All(duration, vol.Range(1, 1800)),
-        }
-    ),
+_REQUIRE_APP = vol.Schema(
+    {
+        vol.Required("app"): vol.All(vol.Coerce(str), vol.Length(min=1)),
+        vol.Optional("condition", default="started"): vol.In(CONDITIONS),
+        vol.Optional("timeout", default=120): vol.All(duration, vol.Range(1, 1800)),
+        vol.Optional("start", default=True): bool,
+    }
 )
+_REQUIRE_PORT = vol.Schema(
+    {
+        vol.Required("port"): vol.All(vol.Match(r"^[\w.-]+:\d{1,5}$"), _host_port),
+        vol.Optional("timeout", default=60): vol.All(duration, vol.Range(1, 1800)),
+    }
+)
+
+
+def _requirement(item: Any) -> dict:
+    """An app or a port; checked by its key, so an error names the real problem."""
+    if isinstance(item, dict) and "port" in item:
+        return _REQUIRE_PORT(item)
+    return _REQUIRE_APP(item)
+
+
 _SERVICE = vol.Schema(
     {
         vol.Optional("description"): vol.Any(str, dict),
@@ -258,12 +285,17 @@ class Requirement:
 
 @dataclass
 class ServiceDefinition:
-    description: str = ""
+    description: str = ""  # English
+    descriptions: dict[str, str] = field(default_factory=dict)  # other languages
     optional: bool = False
     enabled: bool = True
     # has compose profiles: off unless one is turned on (by the app, or turned off
     # by the user)
     profiles: bool = False
+
+    def text(self, language: str | None = None) -> str:
+        """The description in a Home Assistant language, else in English."""
+        return pick_translation(self.descriptions, language) or self.description
 
 
 @dataclass
@@ -292,17 +324,6 @@ class AppDefinition:
             )
             if port
         }
-
-
-def localized(value: Any, locale: str = "en_US") -> str:
-    if isinstance(value, dict):
-        value = (
-            value.get(locale)
-            or value.get("en_US")
-            or value.get("en_us")
-            or next(iter(value.values()), "")
-        )
-    return value if isinstance(value, str) else ""
 
 
 def _command(spec: dict | None) -> Command | None:
@@ -342,7 +363,8 @@ def parse_definition(compose: Any) -> AppDefinition:
             service["enabled"] = True
         profiled = bool(spec.get("profiles"))
         definition.services[str(name)] = ServiceDefinition(
-            description=localized(service.get("description")),
+            description=english(service.get("description")),
+            descriptions=translations(service.get("description")),
             # a profile makes a service optional and off, as in compose
             optional=service["optional"] or profiled,
             enabled=service["enabled"] and not profiled,
@@ -354,7 +376,7 @@ def parse_definition(compose: Any) -> AppDefinition:
         requires if isinstance(requires, list) else [requires]
     ):
         try:
-            definition.requires.append(Requirement(**_REQUIREMENT(item)))
+            definition.requires.append(Requirement(**_requirement(item)))
         except (vol.Invalid, TypeError) as err:
             definition.problems.append(f"requires[{index}]: {err}")
 
@@ -381,7 +403,7 @@ def parse_definition(compose: Any) -> AppDefinition:
             definition.problems.append(f"{where}: use a-z, 0-9 and _ in the key")
             continue
         platform = spec.get("platform") if isinstance(spec, dict) else None
-        if platform not in _ENTITY_SCHEMAS:
+        if not isinstance(platform, str) or platform not in _ENTITY_SCHEMAS:
             definition.problems.append(
                 f"{where}: platform must be one of {', '.join(PLATFORMS)}"
             )

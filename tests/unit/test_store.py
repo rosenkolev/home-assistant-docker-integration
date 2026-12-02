@@ -1,6 +1,6 @@
 # cspell:words appstore Baïkal gtstef icewhale immichadmin kodi riscv
 # cspell:words fauth Eine Verwalten Ihrer Konten aplicativo gerenciar suas contas
-# cspell:words webbasierter Уики
+# cspell:words webbasierter Уики requarks Farbe
 
 import io
 import json
@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from custom_components.docker_apps import _store as store_module
+from custom_components.docker_apps._i18n import pick_translation
 from custom_components.docker_apps._compose import load_yaml
 from custom_components.docker_apps._yaml import YamlTooBig, safe_load
 
@@ -816,3 +817,57 @@ x-docker-apps:
     assert app.app_id == "wiki"
     assert app.text("name", "bg") == "Уики"
     assert app.text("description", "de-AT") == "Ein Wiki"
+
+
+def test__docker_apps_web_port_is_the_default_of_app_port():
+    text = """
+services:
+  wiki:
+    image: requarks/wiki:2.5.300
+    ports:
+      - ${APP_PORT}:3000
+x-docker-apps:
+  title: Wiki.js
+  main: wiki
+  port: "3080"
+"""
+    app = parse_docker_apps_compose(text, "r", "wiki")
+    assert (app.web_port, app.web_target) == (3080, 3000)
+
+
+def test__docker_apps_linuxserver_desktop_uses_https():
+    text = """
+services:
+  web:
+    image: lscr.io/linuxserver/firefox:latest
+    ports: ["${APP_PORT}:3000", "3001:3001"]
+x-docker-apps: {title: Firefox, port: "3000"}
+"""
+    app = parse_docker_apps_compose(text, "r", "firefox")
+    assert (app.web_port, app.web_target, app.web_scheme) == (3001, 3001, "https")
+
+
+def test__docker_apps_main_that_is_no_text_keeps_the_app():
+    text = "x-docker-apps: {title: T, main: [web]}\nservices: {web: {image: x}}\n"
+    app = parse_docker_apps_compose(text, "r")
+    assert app is not None and app.main_service is None
+
+
+def test__service_notes_are_in_the_language_asked():
+    text = """
+services:
+  db:
+    image: postgres:16
+    x-docker-apps: {description: {de: Hallo, en: Hello}}
+"""
+    assert service_notes(text, "de")[0]["description"] == "Hallo"
+    assert service_notes(text, "en")[0]["description"] == "Hello"
+    assert service_notes(text)[0]["description"] == "Hello"
+
+
+def test__english_is_the_default_text_unless_its_country_is_given():
+    texts = {"en-gb": "Colour", "de": "Farbe"}
+    # the English text is the default: en is not one of the other languages
+    assert pick_translation(texts, "en") is None
+    assert pick_translation(texts, "en-GB") == "Colour"
+    assert pick_translation(texts, "de-AT") == "Farbe"

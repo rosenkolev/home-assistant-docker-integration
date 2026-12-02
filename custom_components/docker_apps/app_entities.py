@@ -28,7 +28,10 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS
+from homeassistant.components.sensor.const import (
+    DEVICE_CLASS_UNITS,
+    NON_NUMERIC_DEVICE_CLASSES,
+)
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
@@ -135,6 +138,7 @@ class AppHttp:
         self.app_key = app_key
         self.definition = AppDefinition()
         self.coordinator: DataUpdateCoordinator | None = None
+        self.was_running = False
 
     @property
     def runtime(self):
@@ -148,7 +152,9 @@ class AppHttp:
     def allowed_ports(self) -> set[int] | None:
         """The host ports the app's entities may call: the ports its containers
         publish, and for a store app the ones the user allowed on install; None
-        (any) for an app the user wrote."""
+        (any) for an app the user wrote. Only TCP ports: the calls are HTTP over
+        TCP, and a UDP port of the app says nothing about the TCP port of the same
+        number (that may be another service of the host)."""
         store = self.runtime.manager.get(self.app_key).store
         if not store:
             return None
@@ -156,7 +162,7 @@ class AppHttp:
             int(host)
             for c in self.runtime.docker.data.app_containers(self.app_key)
             for mapping in c.ports
-            if (host := mapping.split(":", 1)[0]).isdigit()
+            if mapping.endswith("/tcp") and (host := mapping.split(":", 1)[0]).isdigit()
         }
         return own | approved_ports(store.get("access") or [])
 
@@ -292,6 +298,20 @@ class AppEntities:
         self.async_sync()
 
     @callback
+    def async_poll_started(self) -> None:
+        """Poll an app that just started: a poll while it was stopped left its
+        entities without values until the next interval (which can be an hour)."""
+        for http in self.apps.values():
+            running = http.running()
+            if running and not http.was_running and http.coordinator is not None:
+                self.entry.async_create_background_task(
+                    self.hass,
+                    http.coordinator.async_request_refresh(),
+                    f"{DOMAIN} poll",
+                )
+            http.was_running = running
+
+    @callback
     def async_sync(self) -> None:
         """Match the entities to the definitions of the installed apps."""
         runtime = self.entry.runtime_data
@@ -348,6 +368,8 @@ class AppEntities:
                     entity.async_write_ha_state()
                 continue
             self._added.pop(uid)
+            # handed to Home Assistant but not added yet: it removes itself then
+            entity.dropped = True
             if app_key in known and declared.get(uid) != old.platform:
                 # its key is gone, or it is on another platform now (added below)
                 if entity_id := registry.async_get_entity_id(old.platform, DOMAIN, uid):
@@ -395,6 +417,7 @@ class DeclaredEntity(Entity):
     """Base of declared entities: named and placed by the definition."""
 
     _attr_has_entity_name = True
+    dropped = False  # no longer declared: removed once Home Assistant added it
 
     def __init__(self, http: AppHttp, entity: EntityDefinition, uid: str) -> None:
         self.http = http
@@ -412,6 +435,9 @@ class DeclaredEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if self.dropped:
+            self.hass.async_create_task(self.async_remove())
+            return
         # available follows the app: it starts and stops with Docker events
         self.async_on_remove(
             self.http.runtime.docker.async_add_listener(self.async_write_ha_state)
@@ -469,7 +495,10 @@ class DeclaredSensor(PolledEntity, SensorEntity):
             return as_timestamp(value)
         if self.device_class == SensorDeviceClass.DATE:
             return dt_util.parse_date(str(value)[:10])
-        if self.state_class or self.native_unit_of_measurement:
+        if self.device_class not in NON_NUMERIC_DEVICE_CLASSES and (
+            self.device_class or self.state_class or self.native_unit_of_measurement
+        ):
+            # Home Assistant expects a number: a text would fail every update
             try:
                 return float(value)
             except (TypeError, ValueError):
