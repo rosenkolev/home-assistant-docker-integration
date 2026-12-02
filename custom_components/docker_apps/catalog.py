@@ -123,6 +123,10 @@ class Catalog:
         for repo_id, cached in (data.get("repositories") or {}).items():
             if repo_id not in self.repositories:
                 continue
+            if cached.get("kind") != self.repositories[repo_id].kind:
+                # read as another format before (removed and added again): its
+                # ETag would keep the apps of that format
+                continue
             self._etags[repo_id] = cached.get("etag")
             if cached.get("info"):
                 try:
@@ -140,6 +144,7 @@ class Catalog:
         repositories = {}
         for repo_id in self.repositories:
             repositories[repo_id] = {
+                "kind": self.repositories[repo_id].kind,
                 "etag": self._etags.get(repo_id),
                 "info": asdict(info) if (info := self.info.get(repo_id)) else None,
                 "apps": [

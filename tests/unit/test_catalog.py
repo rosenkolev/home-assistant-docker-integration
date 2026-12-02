@@ -41,8 +41,12 @@ async def test__removed_repository_drops_its_apps(monkeypatch):
     catalog._store.data = {
         "format": CATALOG_FORMAT,
         "repositories": {
-            CASAOS.id: {"etag": "a", "apps": [app(CASAOS, "jellyfin")]},
-            TIPI.id: {"etag": "b", "apps": [app(TIPI, "whoami")]},
+            CASAOS.id: {
+                "kind": "casaos",
+                "etag": "a",
+                "apps": [app(CASAOS, "jellyfin")],
+            },
+            TIPI.id: {"kind": "runtipi", "etag": "b", "apps": [app(TIPI, "whoami")]},
         },
     }
 
@@ -51,6 +55,22 @@ async def test__removed_repository_drops_its_apps(monkeypatch):
 
     await catalog.async_load([CASAOS])
     assert list(catalog.apps) == [f"{CASAOS.id}.jellyfin"]
+
+
+async def test__repository_added_again_in_another_format_is_read_again(monkeypatch):
+    """Removed and added again as another format: the cache of the old format
+    (apps and ETag) is not used, so the next download isn't answered 304."""
+    monkeypatch.setattr(catalog_module, "Store", MemoryStore)
+    catalog = Catalog(None, "entry", None)
+    catalog._store.data = {
+        "format": CATALOG_FORMAT,
+        "repositories": {CASAOS.id: {"kind": "casaos", "etag": "a", "apps": []}},
+    }
+    again = Repository(CASAOS.url, "docker_apps", "A")
+
+    await catalog.async_load([again])
+
+    assert catalog._etags == {}
 
 
 COMPOSE = b"""name: whoami
