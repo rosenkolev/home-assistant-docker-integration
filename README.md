@@ -73,4 +73,5 @@ Manual: copy `custom_components/docker_apps` into your `config/custom_components
 ## More
 
 * [Reference](./docs/REFERENCE.md): configuration, entities, update rules, app stores, card options, actions and events.
+* [Create your own app repository](./docs/create-a-repository.md): publish your apps as a Docker Apps store.
 * [Contributing](./CONTRIBUTING.md)

@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import os
 import socket
 
 import pytest
@@ -171,6 +172,26 @@ async def test__install_copies_the_data_folder_but_keeps_user_files(manager, tmp
     manager.client.containers.clear()
     await manager.async_install_store_app(app, data=await manager.client.async_fetch())
     assert (data_dir / "config.yaml").read_text(encoding="utf-8") == "mine"
+
+
+async def test__a_script_in_the_data_folder_is_executable(
+    manager, tmp_path, monkeypatch
+):
+    # Windows has no execute bit: the modes asked for are checked
+    modes = {}
+    chmod = os.chmod
+
+    def record(path, mode):
+        modes[os.path.basename(path)] = mode
+        chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", record)
+    app = store_app("1.10.0", 3)
+    # as Runtipi's Mosquitto runs it as its command
+    app.files = {"scripts/setup.sh": "#!/bin/sh\necho ok\n", "config.yaml": "a: 1"}
+    await manager.async_install_store_app(app, data=await manager.client.async_fetch())
+    assert modes["setup.sh"] == 0o777
+    assert modes["config.yaml"] == 0o666
 
 
 async def test__package_update_keeps_secrets_and_override(manager, tmp_path):

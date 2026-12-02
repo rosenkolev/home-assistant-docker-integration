@@ -85,6 +85,18 @@ class StoreApp:
     compose: str | None = None
     # the Runtipi data folder (path in it: text), copied into APP_DATA_DIR/data
     files: dict[str, str] = field(default_factory=dict)
+    # other languages of the texts (TRANSLATED): {"name": {"de-de": ...}}
+    translations: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def text(self, name: str, language: str | None) -> str | None:
+        """A text (name, tagline, ...) in a Home Assistant language, else English."""
+        return pick_translation(self.translations.get(name) or {}, language) or getattr(
+            self, name
+        )
+
+    def localized(self, language: str | None) -> dict[str, str | None]:
+        """The texts in a language, to show."""
+        return {name: self.text(name, language) for name in TRANSLATED}
 
     def as_dict(self, with_compose: bool = True) -> dict:
         data = asdict(self)
@@ -115,6 +127,53 @@ class StoreApp:
         if self.content_hash and content_hash:
             return self.content_hash != content_hash
         return self.package_version != package_version
+
+
+@dataclass
+class StoreInfo:
+    """What a repository says about itself: CasaOS `store-config.json`, Docker
+    Apps `repository.yaml`. Runtipi repositories have no such file."""
+
+    name: str = ""
+    description: str = ""
+    icon: str | None = None
+    maintainer: str = ""
+    url: str | None = None
+    # other languages: {"name": {"de-de": ...}, "description": {...}}
+    translations: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def text(self, name: str, language: str | None) -> str:
+        return pick_translation(self.translations.get(name) or {}, language) or getattr(
+            self, name
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict) -> StoreInfo:
+        return cls(**data)
+
+
+def parse_store_info(text: str) -> StoreInfo | None:
+    """A store's own file (JSON is YAML too); no name is no info."""
+    data = safe_load(text)
+    if not isinstance(data, dict):
+        return None
+    name = _localized(data.get("name"))
+    if not name:
+        return None
+    description = _localized(data.get("description"))
+    translations = {
+        key: other
+        for key, english in (("name", name), ("description", description))
+        if (other := _other_languages(data.get(key), english))
+    }
+    return StoreInfo(
+        name=name,
+        description=description,
+        icon=_link(data.get("icon")),
+        maintainer=_text(data.get("maintainer")),
+        url=_link(data.get("url")),
+        translations=translations,
+    )
 
 
 def safe_id(value: str) -> str:
@@ -170,16 +229,58 @@ def archive_urls(url: str, kind: str) -> list[str]:
     return [archive_url(url)]
 
 
-def _localized(value, locale: str = "en_US") -> str:
-    if isinstance(value, dict):
-        value = (
-            value.get(locale)
-            or value.get("en_US")
-            or value.get("en_us")
-            or value.get("en_GB")
-            or next(iter(value.values()), "")
-        )
-    return _text(value)
+def _locale(key) -> str:
+    """One spelling of a language: en_US, en-us and EN_us are all en-us."""
+    return str(key).strip().lower().replace("_", "-")
+
+
+def _translations(value) -> dict[str, str]:
+    """{language: text} of a text given per language (CasaOS: {en_US: ..., de_DE:
+    ...}); a plain text has none."""
+    if not isinstance(value, dict):
+        return {}
+    return {_locale(k): text for k, v in value.items() if (text := _text(v))}
+
+
+def _localized(value) -> str:
+    """The English text of a text given per language, else its first."""
+    if not isinstance(value, dict):
+        return _text(value)
+    texts = _translations(value)
+    for locale in ("en-us", "en", "en-gb"):
+        if texts.get(locale):
+            return texts[locale]
+    return next(iter(texts.values()), "")
+
+
+# Home Assistant's Chinese is by script, stores give the country
+_LANGUAGE_ALIASES = {"zh-hans": "zh-cn", "zh-hant": "zh-tw"}
+
+
+def pick_translation(texts: dict[str, str], language: str | None) -> str | None:
+    """The text for a Home Assistant language (de, pt-BR, zh-Hans): the same
+    language and country, else the same language (de matches de-de)."""
+    if not texts or not language:
+        return None
+    wanted = _locale(language)
+    wanted = _LANGUAGE_ALIASES.get(wanted, wanted)
+    if wanted in texts:
+        return texts[wanted]
+    base = wanted.split("-")[0]
+    # de-de before de-at for de: the language's own country first
+    for key in (base, f"{base}-{base}"):
+        if key in texts:
+            return texts[key]
+    return next((t for k, t in texts.items() if k.split("-")[0] == base), None)
+
+
+# texts of a store app a store can give per language
+TRANSLATED = ("name", "tagline", "description", "tips", "release_notes")
+
+
+def _other_languages(value, english: str) -> dict[str, str]:
+    """The translations of a text that differ from its English text."""
+    return {k: t for k, t in _translations(value).items() if t != english}
 
 
 # --- store fields: cleaned to their type, a store can hold anything ---
@@ -318,7 +419,26 @@ def parse_casaos_compose(text: str, repo_id: str) -> StoreApp | None:
         web_scheme=web_scheme,
         compose=text,
     )
+    app.translations = _app_translations(
+        app,
+        {
+            "name": meta.get("title"),
+            "tagline": meta.get("tagline"),
+            "description": meta.get("description"),
+            "tips": tips.get("before_install") if isinstance(tips, dict) else None,
+            "release_notes": meta.get("release_notes"),
+        },
+    )
     return fill_info(app, data)
+
+
+def _app_translations(app: StoreApp, values: dict) -> dict[str, dict[str, str]]:
+    """The other languages of each text that has them."""
+    result = {}
+    for name, value in values.items():
+        if other := _other_languages(value, getattr(app, name) or ""):
+            result[name] = other
+    return result
 
 
 def render_casaos(
@@ -647,6 +767,8 @@ def fill_info(app: StoreApp, data: dict) -> StoreApp:
     for name, value in texts.items():
         if value and not getattr(app, name):
             setattr(app, name, value)
+            if other := _other_languages(info.get(name), value):
+                app.translations[name] = other
     for name in ("icon", "website", "source"):
         if not getattr(app, name) and (link := _link(info.get(name))):
             setattr(app, name, link)
@@ -698,7 +820,7 @@ def parse_docker_apps_compose(
     web_port, web_target, web_scheme = web_endpoint(
         main, _text(info.get("port")).strip(), _text(info.get("scheme")).lower()
     )
-    return StoreApp(
+    app = StoreApp(
         id=f"{repo_id}.{app_id}",
         repo_id=repo_id,
         app_id=app_id,
@@ -725,6 +847,14 @@ def parse_docker_apps_compose(
         variables=_variables(info.get("variables")),
         compose=text,
     )
+    app.translations = _app_translations(
+        app,
+        {
+            "name": info.get("title"),
+            **{name: info.get(name) for name in TRANSLATED if name != "name"},
+        },
+    )
+    return app
 
 
 def render_docker_apps(app: StoreApp, project: str) -> dict:
@@ -742,6 +872,8 @@ class StoreParser:
     kind: str
     # file names read from the archive
     files: tuple[str, ...] = ("docker-compose.yml", "docker-compose.yaml")
+    # the store's own file at the top of the repository, first found wins
+    info_files: tuple[str, ...] = ()
 
     def keeps(self, parts: list[str]) -> bool:
         """Other files of the archive to read (Runtipi data files)."""
@@ -800,6 +932,7 @@ class StoreParser:
 
 class CasaOSParser(StoreParser):
     kind = KIND_CASAOS
+    info_files = ("store-config.json",)
 
     def parse(self, files, repo_id, raw_url):
         return self._each_compose(files, parse_casaos_compose, repo_id)
@@ -874,6 +1007,7 @@ class DockerAppsParser(StoreParser):
 
     kind = KIND_DOCKER_APPS
     files = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+    info_files = ("repository.yaml", "repository.yml", "store-config.json")
 
     def parse(self, files, repo_id, raw_url):
         # apps of a store share service names (app, db): the folder names an app
@@ -1066,8 +1200,25 @@ def parse_archive(
 
     `raw_url` is the base for files in the repository (Runtipi app logos).
     """
+    return read_archive(raw, kind, repo_id, raw_url)[0]
+
+
+def read_archive(
+    raw: bytes | bytearray, kind: str, repo_id: str, raw_url: str | None = None
+) -> tuple[list[StoreApp], StoreInfo | None]:
+    """The apps of a repository archive, and what the repository says about itself."""
     parser = PARSERS[kind]
-    return parser.parse(_read_archive(raw, parser), repo_id, raw_url)
+    files = _read_archive(raw, parser)
+    info = None
+    for name in parser.info_files:
+        if name in files:
+            try:
+                info = parse_store_info(files.pop(name))
+            except (ValueError, yaml.YAMLError) as err:
+                _LOGGER.debug("%s of %s left out: %s", name, repo_id, err)
+            if info:
+                break
+    return parser.parse(files, repo_id, raw_url), info
 
 
 _MAX_FILE = 512 * 1024
@@ -1090,7 +1241,9 @@ def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]
         path = _strip_root(name)
         parts = path.split("/")
         data = parser.keeps(parts)
-        if parts[-1] not in parser.files and not data:
+        # the store's own file only at the top: an app may have one of its own
+        info = len(parts) == 1 and path in parser.info_files
+        if parts[-1] not in parser.files and not data and not info:
             return
         if len(files) >= MAX_FILES:
             raise ArchiveTooBig(f"repository is too big: more than {MAX_FILES} files")

@@ -72,7 +72,7 @@ PLATFORMS = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_VERSION = "73"
+PANEL_VERSION = "74"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

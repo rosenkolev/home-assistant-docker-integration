@@ -43,12 +43,15 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, command)
 
 
-def repository_name(runtime, store: dict | None) -> str | None:
+def repository_name(
+    runtime, store: dict | None, language: str | None = None
+) -> str | None:
     """Name of the repository a store app came from; it can be removed since."""
     if not store:
         return None
-    repository = runtime.catalog.repositories.get(store.get("repo_id"))
-    return repository.name if repository else "a removed repository"
+    return runtime.catalog.name(store.get("repo_id"), language) or (
+        "a removed repository"
+    )
 
 
 def installed_from(runtime, store: dict | None) -> StoreApp | None:
@@ -66,7 +69,9 @@ def installed_from(runtime, store: dict | None) -> StoreApp | None:
     )
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/state"})
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/state", vol.Optional("language"): str}
+)
 @websocket_api.require_admin
 @callback
 def ws_state(
@@ -79,6 +84,7 @@ def ws_state(
     manager = runtime.manager
     devices = dr.async_get(hass)
     required_by = manager.required_by(data)
+    language = msg.get("language")
 
     apps = []
     for app in sorted(data.apps.values(), key=lambda a: a.key):
@@ -129,7 +135,7 @@ def ws_state(
                 "version": manager.display_version(app, data),
                 "store": bool(settings.store),
                 # the repository the app was installed from
-                "source": repository_name(runtime, settings.store),
+                "source": repository_name(runtime, settings.store, language),
                 "required_by": required_by.get(app.key, []),
                 # the entities the app declares (x-docker-apps)
                 "entities": len(
@@ -153,7 +159,9 @@ def ws_state(
                         "new_access": update.new_access,
                         "store": bool(update.store_app),
                         "release_notes": (
-                            update.store_app.release_notes if update.store_app else None
+                            update.store_app.text("release_notes", language)
+                            if update.store_app
+                            else None
                         ),
                         "changes": [
                             {
@@ -205,7 +213,9 @@ def ws_state(
     )
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/store"})
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/store", vol.Optional("language"): str}
+)
 @websocket_api.require_admin
 @callback
 def ws_store(
@@ -216,11 +226,18 @@ def ws_store(
     data = runtime.docker.data
     arch = data.host.arch
     installing = {store_id: key for key, store_id in runtime.manager.installing.items()}
+    # the names and taglines in the user's language, where the store has it
+    language = msg.get("language")
+    names = {a.id: a.text("name", language) for a in catalog.apps.values()}
     connection.send_result(
         msg["id"],
         {
             "repositories": [
-                {"id": r.id, "name": r.name, "error": catalog.errors.get(r.id)}
+                {
+                    "id": r.id,
+                    "name": catalog.name(r.id, language),
+                    "error": catalog.errors.get(r.id),
+                }
                 for r in catalog.repositories.values()
             ],
             "apps": [
@@ -228,8 +245,8 @@ def ws_store(
                     "id": a.id,
                     "repo_id": a.repo_id,
                     "app_id": a.app_id,
-                    "name": a.name,
-                    "tagline": a.tagline,
+                    "name": names[a.id],
+                    "tagline": a.text("tagline", language),
                     "icon": a.icon,
                     "categories": a.categories,
                     "version": a.version,
@@ -238,14 +255,20 @@ def ws_store(
                     "installed": runtime.manager.installed_as(a, data),
                     "installing": installing.get(a.id),
                 }
-                for a in sorted(catalog.apps.values(), key=lambda a: a.name.lower())
+                for a in sorted(
+                    catalog.apps.values(), key=lambda a: names[a.id].lower()
+                )
             ],
         },
     )
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/store/app", vol.Required("app_id"): str}
+    {
+        vol.Required("type"): f"{DOMAIN}/store/app",
+        vol.Required("app_id"): str,
+        vol.Optional("language"): str,
+    }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -259,6 +282,11 @@ async def ws_store_app(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
     detail = app.as_dict(with_compose=False)
+    detail.pop("translations")
+    # the texts in the user's language, where the store has it; the folder name
+    # comes from the English name (Latin letters)
+    detail["name_en"] = app.name
+    detail.update(app.localized(msg.get("language")))
     # parsing YAML takes a while: not in the loop
     detail["services"], definition = await hass.async_add_executor_job(
         lambda: (service_notes(app.compose), parse_definition(safe_load(app.compose)))
@@ -311,7 +339,11 @@ async def ws_store_ports(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/app/about", vol.Required("app"): str}
+    {
+        vol.Required("type"): f"{DOMAIN}/app/about",
+        vol.Required("app"): str,
+        vol.Optional("language"): str,
+    }
 )
 @websocket_api.require_admin
 @callback
@@ -327,18 +359,19 @@ def ws_app_about(
     store = runtime.manager.get(app.key).store or {}
     listed = installed_from(runtime, store)
     repository = runtime.catalog.repositories.get(store.get("repo_id"))
+    language = msg.get("language")
     connection.send_result(
         msg["id"],
         {
             "listed": listed is not None,
-            "tagline": listed.tagline if listed else "",
-            "description": listed.description if listed else "",
-            "tips": listed.tips if listed else "",
+            "tagline": listed.text("tagline", language) if listed else "",
+            "description": listed.text("description", language) if listed else "",
+            "tips": listed.text("tips", language) if listed else "",
             "categories": listed.categories if listed else [],
             "author": listed.author if listed else "",
             "website": listed.website if listed else None,
             "project": listed.source if listed else None,
-            "repository": repository_name(runtime, store),
+            "repository": repository_name(runtime, store, language),
             "repository_url": repository_page(repository.url) if repository else None,
         },
     )
@@ -458,6 +491,17 @@ async def ws_resources(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
 ) -> None:
     _, runtime = get_runtime(hass)
+    if runtime.pruning:
+        # Docker answers image and volume lists only after the clean-up: the last
+        # lists now; the panel asks again when it ends
+        connection.send_result(
+            msg["id"],
+            {
+                **(runtime.resources or {"images": [], "volumes": [], "networks": []}),
+                "pruning": True,
+            },
+        )
+        return
     client = runtime.client
     try:
         images, volumes, networks = await asyncio.gather(
@@ -475,25 +519,23 @@ async def ws_resources(
             "project": (item.get("Labels") or {}).get(LABEL_PROJECT),
         }
 
-    connection.send_result(
-        msg["id"],
-        {
-            "images": [
-                {
-                    "id": i["Id"],
-                    # images pulled by digest have no tag: show their repository
-                    "tags": i.get("RepoTags")
-                    or sorted({d.split("@", 1)[0] for d in i.get("RepoDigests") or []}),
-                    "size": i.get("Size", 0),
-                    "created": i.get("Created"),
-                    "in_use": i["Id"] in used_images,
-                }
-                for i in images
-            ],
-            "volumes": [resource(v) for v in volumes],
-            "networks": [resource(n) for n in networks],
-        },
-    )
+    runtime.resources = {
+        "images": [
+            {
+                "id": i["Id"],
+                # images pulled by digest have no tag: show their repository
+                "tags": i.get("RepoTags")
+                or sorted({d.split("@", 1)[0] for d in i.get("RepoDigests") or []}),
+                "size": i.get("Size", 0),
+                "created": i.get("Created"),
+                "in_use": i["Id"] in used_images,
+            }
+            for i in images
+        ],
+        "volumes": [resource(v) for v in volumes],
+        "networks": [resource(n) for n in networks],
+    }
+    connection.send_result(msg["id"], {**runtime.resources, "pruning": False})
 
 
 @websocket_api.websocket_command(

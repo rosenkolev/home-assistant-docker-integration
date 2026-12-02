@@ -1,4 +1,6 @@
 # cspell:words appstore Baïkal gtstef icewhale immichadmin kodi riscv
+# cspell:words fauth Eine Verwalten Ihrer Konten aplicativo gerenciar suas contas
+# cspell:words webbasierter Уики
 
 import io
 import json
@@ -742,3 +744,75 @@ def test__yaml_uses_the_fast_loader_with_the_same_guard():
     assert load_yaml("a: !override [1]\nb: !reset\n")["a"].value == [1]
     with pytest.raises(YamlTooBig):
         safe_load("a: &a [*a]\n")
+
+
+# as in the CasaOS store (Apps/2FAuth): one text per language, any case
+TRANSLATED_CASAOS = """
+name: 2fauth
+services:
+  2fauth:
+    image: 2fauth/2fauth:6.1.3
+x-casaos:
+  main: 2fauth
+  title:
+    en_US: 2FAuth
+  tagline:
+    en_US: A web app to manage your 2FA accounts
+    zh_CN: 一个用于管理您的两步验证帐户的Web应用程序
+    de_DE: Eine Web-App zum Verwalten Ihrer 2FA-Konten
+    pt_BR: Um aplicativo da web para gerenciar suas contas 2FA
+  description:
+    en_us: 2FAuth is a web based OTP generator
+    de_de: 2FAuth ist ein webbasierter OTP-Generator
+  release_notes:
+    en_US: Fixes
+    en_GB: Fixes
+"""
+
+
+def test__casaos_texts_keep_their_other_languages():
+    app = parse_casaos_compose(TRANSLATED_CASAOS, "r")
+    assert (app.name, app.tagline) == (
+        "2FAuth",
+        "A web app to manage your 2FA accounts",
+    )
+    assert app.description == "2FAuth is a web based OTP generator"
+    # a translation like the English text (en_GB) is not kept
+    assert "release_notes" not in app.translations
+    assert "name" not in app.translations
+    assert app.text("tagline", "de") == "Eine Web-App zum Verwalten Ihrer 2FA-Konten"
+    assert app.text("tagline", "pt-BR").startswith("Um aplicativo")
+    assert app.text("tagline", "zh-Hans").startswith("一个")
+    assert app.text("description", "de") == "2FAuth ist ein webbasierter OTP-Generator"
+    # no translation: English
+    assert app.text("tagline", "fr") == "A web app to manage your 2FA accounts"
+    assert app.text("name", "de") == "2FAuth"
+    assert app.localized(None)["description"] == app.description
+
+
+def test__translations_survive_the_cache():
+    app = parse_casaos_compose(TRANSLATED_CASAOS, "r")
+    cached = StoreApp.from_dict(app.as_dict())
+    assert (
+        cached.text("tagline", "de-DE") == "Eine Web-App zum Verwalten Ihrer 2FA-Konten"
+    )
+
+
+def test__docker_apps_title_and_description_per_language():
+    text = """
+services:
+  app:
+    image: nginx:1.27
+x-docker-apps:
+  title:
+    en: Wiki
+    bg: Уики
+  description:
+    en: A wiki
+    de: Ein Wiki
+"""
+    app = parse_docker_apps_compose(text, "r", "wiki")
+    assert app.name == "Wiki"
+    assert app.app_id == "wiki"
+    assert app.text("name", "bg") == "Уики"
+    assert app.text("description", "de-AT") == "Ein Wiki"

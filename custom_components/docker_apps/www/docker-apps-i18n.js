@@ -109,7 +109,7 @@ export const TRANSLATIONS = {
     "About…": "Относно…",
     "Settings & passwords…": "Настройки и пароли…",
     "Folders & volumes…": "Папки и томове…",
-    "Optional services…": "Допълнителни услуги…",
+    "Services…": "Услуги…",
     "Update settings…": "Настройки за обновяване…",
     "Show in app launcher": "Показване в стартера на приложения",
     "Recreate": "Пресъздаване",
@@ -182,7 +182,7 @@ export const TRANSLATIONS = {
     "The store no longer lists this app, so its description is not available.": "Магазинът вече не показва това приложение, затова описанието му не е налично.",
 
     // optional services
-    "Optional services · {name}": "Допълнителни услуги · {name}",
+    "Services · {name}": "Услуги · {name}",
     "A service turned off is removed; its data stays for when it is turned on again. The choice is kept in compose.override.yaml.": "Изключената услуга се премахва; данните ѝ остават за когато се включи отново. Изборът се пази в compose.override.yaml.",
     "This app has no optional services. An app marks them with <code>x-docker-apps: &#123;optional: true&#125;</code> or a compose profile.": "Това приложение няма допълнителни услуги. Приложението ги отбелязва с <code>x-docker-apps: &#123;optional: true&#125;</code> или с compose профил.",
     "{name} is needed by {apps}": "{name} е нужна на {apps}",

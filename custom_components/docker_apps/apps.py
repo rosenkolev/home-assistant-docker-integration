@@ -2435,14 +2435,20 @@ class AppManager:
                 while not os.path.exists(folder):
                     folders.append(folder)
                     folder = os.path.dirname(folder)
+                # a script (#!) is executable, as in the store's repository: an
+                # app may run it as its command (Mosquitto's dynsec-setup.sh).
+                # The archive gives the text only, not the file mode.
+                script = text.startswith("#!")
                 if any(secret in text for secret in secrets):
                     # a password in it: the owner's (the app's PUID)
                     write_text(target, text, private=True, owner=self.owner)
+                    if script:
+                        os.chmod(target, os.stat(target).st_mode | 0o110)
                 else:
                     write_text(target, text)
                     # writable for the user the app runs as, as Runtipi does:
                     # apps change their config files and create files here
-                    os.chmod(target, 0o666)
+                    os.chmod(target, 0o777 if script else 0o666)
                 for folder in folders:
                     os.chmod(folder, 0o777)
 

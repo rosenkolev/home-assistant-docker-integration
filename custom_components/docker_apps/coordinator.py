@@ -58,6 +58,10 @@ class DockerAppsRuntime:
     app_removed: list[Callable[[str], None]] = field(default_factory=list)
     # entities the apps declare (x-docker-apps)
     app_entities: AppEntities | None = None
+    # clean-ups running or waiting: Docker blocks image and volume lists meanwhile
+    pruning: int = 0
+    # the last images, volumes and networks shown, for while a clean-up runs
+    resources: dict | None = None
 
 
 type DockerAppsConfigEntry = ConfigEntry[DockerAppsRuntime]

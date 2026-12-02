@@ -199,12 +199,28 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def prune(call: ServiceCall) -> ServiceResponse:
         entry, runtime = writable()
-        # Docker refuses a second prune while one runs, so they wait for each other
-        async with prune_lock:
-            result = await _async_prune(runtime, call.data["kind"])
-        if call.data["kind"] == "containers_apps":
-            async_remove_stale_devices(hass, entry)
-        return result
+        kinds = call.data["kind"]
+        total = {"space_reclaimed": 0, "removed": 0}
+        # all kinds in one call: a closed or refreshed browser doesn't stop the rest
+        runtime.pruning += 1
+        try:
+            for index, kind in enumerate(kinds):
+                # Docker refuses a second prune while one runs: they wait for each other
+                async with prune_lock:
+                    try:
+                        result = await _async_prune(runtime, kind)
+                    except HomeAssistantError as err:
+                        if index == 0:
+                            raise
+                        # what was removed before stays removed: say so, and what failed
+                        return {**total, "error": str(err)}
+                total["space_reclaimed"] += result["space_reclaimed"]
+                total["removed"] += result["removed"]
+                if kind == "containers_apps":
+                    async_remove_stale_devices(hass, entry)
+        finally:
+            runtime.pruning -= 1
+        return total
 
     async def _async_prune(runtime: DockerAppsRuntime, kind: str) -> ServiceResponse:
         resource, filters = PRUNE[kind]
@@ -413,7 +429,14 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("services"): {cv.string: cv.boolean},
             },
         ),
-        "prune": (prune, {vol.Required("kind"): vol.In(list(PRUNE))}),
+        "prune": (
+            prune,
+            {
+                vol.Required("kind"): vol.All(
+                    cv.ensure_list, vol.Length(min=1), [vol.In(list(PRUNE))]
+                )
+            },
+        ),
         "check_updates": (
             check_updates,
             {vol.Optional("repositories", default=False): cv.boolean},

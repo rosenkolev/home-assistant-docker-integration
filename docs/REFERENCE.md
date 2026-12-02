@@ -1,6 +1,7 @@
+<!-- cspell:words Уики -->
 # Docker Apps reference
 
-Details for the [Docker Apps](../README.md) integration.
+Details for the [Docker Apps](https://github.com/rosenkolev/home-assistant-docker-integration#readme) integration. To publish your own apps, see [Create your own app repository](create-a-repository.md).
 
 1. [Configuration](#configuration)
 1. [Entities](#entities)
@@ -77,6 +78,10 @@ Add a repository in **Settings > Devices & services > Docker Apps > Add app stor
 | Runtipi | a GitHub repository (`https://github.com/runtipi/runtipi-appstore`) or an archive |
 | Docker Apps | a repository of plain compose files (`compose.yaml`) with the app info in `x-docker-apps` (see [The x-docker-apps block](#the-x-docker-apps-block)) |
 
+**Store name.** A repository can name itself: CasaOS in `store-config.json`, Docker Apps in `repository.yaml` (or `store-config.json`), both at the top of the repository. Runtipi repositories have no such file; they are called by their GitHub owner and name.
+
+**Languages.** App names, taglines, descriptions, tips and release notes are shown in the language of your Home Assistant profile when the store has it (CasaOS and Docker Apps stores), else in English.
+
 Installed apps are plain compose projects in `<apps folder>/<name>/`:
 
 ```text
@@ -99,7 +104,7 @@ The app menu in the panel has two dialogs for apps with a `compose.override.yaml
 
 Saving writes only your changes to `compose.override.yaml` and recreates the changed containers. If the new containers can't be created, the file is put back and the app keeps running as before.
 
-* **Optional services:** turn the optional services of an app on or off (see below). A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first.
+* **Services:** turn the optional services of an app on or off (see below). A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first.
 
 ## The x-docker-apps block
 
@@ -178,9 +183,9 @@ services:
       enabled: true          # false: off after install, can be turned on
 ```
 
-**Store format.** A Docker Apps repository holds one folder per app with a `compose.yaml` whose `x-docker-apps` has a `title`. Compose files use `${APP_DATA_DIR}` for the app's data folder and `${APP_PORT}` for the web port.
+**Store format.** A Docker Apps repository holds one folder per app with a `compose.yaml` whose `x-docker-apps` has a `title`. Compose files use `${APP_DATA_DIR}` for the app's data folder and `${APP_PORT}` for the web port. `title`, `tagline`, `description`, `tips` and `release_notes` can be given per language (`title: {en: Wiki, bg: Уики}`). See [Create your own app repository](create-a-repository.md).
 
-**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Optional services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on one that is off still starts in Docker Apps; `docker compose` on the host may refuse it.
+**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on one that is off still starts in Docker Apps; `docker compose` on the host may refuse it.
 
 **Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. The app card shows **waiting for …** meanwhile. Apps that require each other are refused. Stopping or removing an app that others require warns first.
 
@@ -224,7 +229,7 @@ The card shows each app with **Show in app launcher** turned on (in the app menu
 | `docker_apps.skip_update` | Hide the update of untracked services until a newer version comes (skip a whole app with its update entity) |
 | `docker_apps.recreate` | Bring an app up again from its compose files (optionally pull first) |
 | `docker_apps.container_start` / `_stop` / `_restart` | Control one container |
-| `docker_apps.prune` | Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
+| `docker_apps.prune` | One or more kinds in one call, one after another. Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
 | `docker_apps.check_updates` | Check for updates now (optionally refresh the repositories) |
 | `docker_apps.install` / `docker_apps.uninstall` | Install a store app, or remove an app |
 

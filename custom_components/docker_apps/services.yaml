@@ -154,6 +154,7 @@ prune:
       selector:
         select:
           translation_key: prune_kind
+          multiple: true
           options:
             - containers
             - containers_apps

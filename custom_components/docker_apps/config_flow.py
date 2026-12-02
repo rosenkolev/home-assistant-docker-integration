@@ -32,7 +32,7 @@ from ._docker_client import DockerClient, DockerError
 from ._models import LABEL_WORKING_DIR
 from ._store import KIND_CASAOS, KIND_RUNTIPI, KINDS, repo_id_for
 from .apps import DEFAULT_UNTRACKED
-from .catalog import CatalogError, Repository, async_fetch_repository
+from .catalog import CatalogError, Repository, async_fetch_repository, default_name
 from .const import (
     CONF_APPS_ROOT,
     CONF_DATA_ROOT,
@@ -243,10 +243,10 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                 if url in KNOWN_REPOSITORIES:
                     name = KNOWN_REPOSITORIES[url][1]
                 else:
-                    name = url.rsplit("/", 1)[-1]
+                    name = default_name(url)
                 repository = Repository(url=url, kind=kind, name=name)
                 try:
-                    apps, _ = await async_fetch_repository(
+                    apps, _, info = await async_fetch_repository(
                         async_get_clientsession(self.hass), self.hass, repository
                     )
                 except (CatalogError, OSError, TimeoutError, ValueError) as err:
@@ -256,6 +256,9 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                     if not apps:
                         errors["base"] = "no_apps"
                     else:
+                        # the name the store gives itself (CasaOS store-config.json)
+                        if info:
+                            name = info.text("name", self.hass.config.language)
                         return self.async_create_entry(
                             title=f"{name} ({len(apps)} apps)",
                             data={

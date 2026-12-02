@@ -21,6 +21,9 @@ const t = (text, vars = {}) =>
 const DOMAIN = "docker_apps";
 const REFRESH_MS = 5000;
 const RETRY_MS = 1000;
+const PRUNE_POLL_MS = 3000;
+// websocket commands that answer in the user's language
+const LOCALIZED = new Set(["state", "store", "store/app", "app/about"]);
 const STORE_PAGE = 60;
 const PORT_CHECK_MS = 400; // typing pause before the web port is checked again
 const LOG_LINES_MAX = 5000; // above this the log view keeps only the newest lines
@@ -518,7 +521,9 @@ class DockerAppsPanel extends HTMLElement {
   }
 
   async _ws(type, extra = {}) {
-    return this._hass.connection.sendMessagePromise({ type: `${DOMAIN}/${type}`, ...extra });
+    // app and store names and texts come in the user's language where a store has it
+    const language = LOCALIZED.has(type) ? { language: this._hass.language || "en" } : {};
+    return this._hass.connection.sendMessagePromise({ type: `${DOMAIN}/${type}`, ...language, ...extra });
   }
 
   async _call(service, data, response = false) {
@@ -554,7 +559,14 @@ class DockerAppsPanel extends HTMLElement {
       this._state = state;
       if (state.now) clockOffset = new Date(state.now).getTime() - Date.now();
       if (tab === "store") this._store = extra;
-      if (tab === "resources") this._resources = extra;
+      if (tab === "resources") {
+        this._resources = extra;
+        // a clean-up from before a refresh: the lists again when it ends
+        if (extra.pruning) {
+          clearTimeout(this._retry);
+          this._retry = setTimeout(() => this._tab === "resources" && this._load(), PRUNE_POLL_MS);
+        }
+      }
       this._error = null;
     } catch (err) {
       if (seq !== this._loadSeq) return;
@@ -714,7 +726,7 @@ class DockerAppsPanel extends HTMLElement {
       "-",
       app.configurable ? ["environment", "cog-outline", "Settings & passwords…"] : null,
       app.configurable ? ["volumes", "folder-multiple-outline", "Folders & volumes…"] : null,
-      app.configurable ? ["optional-services", "toggle-switch-outline", "Optional services…"] : null,
+      app.configurable ? ["optional-services", "toggle-switch-outline", "Services…"] : null,
       canManage ? ["managed", app.managed ? "checkbox-marked-outline" : "checkbox-blank-outline", "Check for updates"] : null,
       app.managed && !app.store ? ["settings", "tune-variant", "Update settings…"] : null,
       ["launcher", app.launcher ? "checkbox-marked-outline" : "checkbox-blank-outline", "Show in app launcher"],
@@ -904,6 +916,8 @@ class DockerAppsPanel extends HTMLElement {
     const disk = this._state?.disk;
     if (!res) return `<div class="empty">${t("Loading…")}</div>`;
     const readOnly = this._state?.read_only;
+    // a clean-up started from this page, or still running from before a refresh
+    const pruning = this._pruning || res.pruning;
     const table = (title, headers, rows) => `
       <div class="card"><div class="section"><div class="name">${t(title)}</div></div>
         <div class="scroll"><table><tr>${headers.map((h) => `<th>${t(h)}</th>`).join("")}</tr>${rows}</table></div></div>`;
@@ -915,7 +929,7 @@ class DockerAppsPanel extends HTMLElement {
         ${tile(bytes(reclaimable(disk)), "Reclaimable", true)}
       </div>
       ${readOnly ? "" : `<div class="toolbar">
-        <button class="btn" data-action="cleanup" ${this._pruning ? "disabled" : ""}>${icon("broom")} ${this._pruning ? t("Removing…") : t("Clean up…")}</button>
+        <button class="btn" data-action="cleanup" ${pruning ? "disabled" : ""}>${icon("broom")} ${pruning ? t("Removing…") : t("Clean up…")}</button>
       </div>`}
       ${table(
         "Images",
@@ -1100,31 +1114,18 @@ class DockerAppsPanel extends HTMLElement {
         case "cleanup": {
           const kinds = await this._cleanup();
           if (!kinds?.length) break;
-          // one at a time: Docker refuses a second prune while one runs
+          // one call for all: the server goes on when the page is closed or refreshed
           this._pruning = true;
           this._renderMain();
-          let removed = 0;
-          let space = 0;
-          let failure = null;
+          let result;
           try {
-            for (const pruneKind of kinds) {
-              try {
-                // not _call: one message at the end tells what happened
-                const answer = await this._hass.callService(DOMAIN, "prune", { kind: pruneKind }, undefined, false, true);
-                const result = answer?.response;
-                removed += result?.removed ?? 0;
-                space += result?.space_reclaimed ?? 0;
-              } catch (err) {
-                // what was removed before stays removed: say so, and what failed
-                failure = err;
-                break;
-              }
-            }
+            result = await this._call("prune", { kind: kinds }, true);
           } finally {
             this._pruning = false;
           }
-          const summary = t("Removed {n} items, freed {size}", { n: removed, size: bytes(space) });
-          this._toast(failure ? `${summary}. ${failure.message || failure}` : summary);
+          // what was removed before a failure stays removed: say so, and what failed
+          const summary = t("Removed {n} items, freed {size}", { n: result?.removed ?? 0, size: bytes(result?.space_reclaimed ?? 0) });
+          this._toast(result?.error ? `${summary}. ${result.error}` : summary);
           break;
         }
         case "install":
@@ -1382,7 +1383,7 @@ class DockerAppsPanel extends HTMLElement {
     const services = await this._ws("app/services", { app: app.key });
     const optional = services.some((s) => s.optional);
     const dialog = this._dialog(
-      t("Optional services · {name}", { name: app.name }),
+      t("Services · {name}", { name: app.name }),
       `${serviceList(services)}
        <div class="muted hint">${optional
          ? t("A service turned off is removed; its data stays for when it is turned on again. The choice is kept in compose.override.yaml.")
@@ -1747,7 +1748,7 @@ class DockerAppsPanel extends HTMLElement {
          serviceList(app.services),
        )}
        ${app.entities?.length ? fold(esc(t("Entities · {n}", { n: app.entities.length })), `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(t(e.platform.replace("_", " ")))}</span></li>`).join("")}</ul><div class="muted hint">${t("Added to Home Assistant on the app's device.")}</div>`) : ""}
-       <label>${t("Name (compose project)")}</label><input id="app-name" value="${esc(app.name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
+       <label>${t("Name (compose project)")}</label><input id="app-name" value="${esc((app.name_en || app.name).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
        ${app.web_port ? `<label>${t("Web port")}</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
        <div id="ports"></div>
        ${fields}

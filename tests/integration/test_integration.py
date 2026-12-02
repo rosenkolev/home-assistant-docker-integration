@@ -159,6 +159,31 @@ async def test__services(hass, entry):
     await call(hass, "container_restart", container="immich_server")
     for kind in ("containers", "containers_apps", "images", "volumes"):
         assert "removed" in await call(hass, "prune", response=True, kind=kind)
+    # several kinds in one call: one total
+    result = await call(hass, "prune", response=True, kind=["containers", "networks"])
+    assert set(result) == {"removed", "space_reclaimed"}
+    assert entry.runtime_data.pruning == 0
+
+
+async def test__resources_answer_at_once_while_a_clean_up_runs(hass, entry):
+    runtime = entry.runtime_data
+    connection = MagicMock()
+
+    async def resources() -> dict:
+        running = set(hass._background_tasks)
+        websocket.ws_resources(hass, connection, {"id": 1})
+        await asyncio.gather(*(hass._background_tasks - running))
+        return connection.send_result.call_args[0][1]
+
+    shown = await resources()
+    assert shown["pruning"] is False
+    runtime.pruning = 1
+    # Docker would block the lists now: the last ones come back, marked
+    runtime.client.async_images = None
+    during = await resources()
+    assert during["pruning"] is True
+    assert during["images"] == shown["images"]
+    runtime.pruning = 0
 
 
 async def test__websocket_commands(hass, entry):
