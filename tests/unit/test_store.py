@@ -467,6 +467,22 @@ services:
     assert app.web_target == 80
 
 
+def test__runtipi_app_on_port_3001_over_http_keeps_its_port():
+    # Uptime Kuma listens on 3001 like the HTTPS port of linuxserver images
+    compose = """
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    ports: ["${APP_PORT}:3001"]
+"""
+    app = parse_runtipi(TIPI_CONFIG, compose, None, "tipi")
+    assert (app.web_port, app.web_target, app.web_scheme) == (
+        json.loads(TIPI_CONFIG)["port"],
+        3001,
+        "http",
+    )
+
+
 def test__parse_archive_keeps_the_runtipi_data_folder():
     tipi = _tar(
         {

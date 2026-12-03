@@ -3,6 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
+
+from custom_components.docker_apps import app_entities
+from custom_components.docker_apps.entity import app_web
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
@@ -118,12 +121,14 @@ def test__is_on():
 def test__an_app_that_starts_is_polled_at_once():
     http = app_http({}, [])
     (container,) = http.runtime.docker.data.app_containers("speaker")
-    http.coordinator = SimpleNamespace(async_request_refresh=lambda: "refresh")
+    http.coordinator = SimpleNamespace()
     polls = []
-    entry = SimpleNamespace(
-        async_create_background_task=lambda hass, job, name: polls.append(job)
-    )
-    entities = AppEntities(None, entry)
+
+    def task(hass, job, name):
+        job.close()  # the poll itself is tested below
+        polls.append(name)
+
+    entities = AppEntities(None, SimpleNamespace(async_create_background_task=task))
     entities.apps["speaker"] = http
     container.running = False
     entities.async_poll_started()
@@ -131,12 +136,28 @@ def test__an_app_that_starts_is_polled_at_once():
     container.running = True
     entities.async_poll_started()
     entities.async_poll_started()  # another Docker event: still running
-    assert polls == ["refresh"]
+    assert len(polls) == 1
     container.running = False
     entities.async_poll_started()
     container.running = True
     entities.async_poll_started()
-    assert polls == ["refresh", "refresh"]
+    assert len(polls) == 2
+
+
+async def test__a_started_app_is_polled_until_it_answers(monkeypatch):
+    # right after a start the app may not listen yet
+    monkeypatch.setattr(app_entities, "START_POLLS", (0, 0, 0, 0))
+    http = app_http({}, [])
+    answers = iter([False, False, True])
+    polls = []
+
+    async def refresh():
+        polls.append(1)
+        http.coordinator.last_update_success = next(answers)
+
+    http.coordinator = SimpleNamespace(async_refresh=refresh, last_update_success=False)
+    await http.async_poll_after_start()
+    assert len(polls) == 3  # no more after it answered
 
 
 def sensor(value, **definition) -> DeclaredSensor:
@@ -163,3 +184,18 @@ async def test__an_entity_dropped_before_it_was_added_removes_itself():
     button.dropped = True
     await button.async_added_to_hass()
     assert tasks == ["remove"]
+
+
+def test__a_store_app_without_a_web_port_has_no_web_ui():
+    def web(store):
+        runtime = app_http(store, ["1883:1883/tcp"]).runtime
+        runtime.manager.get = lambda key: SimpleNamespace(
+            store=store, store_app_id=None
+        )
+        return app_web(runtime, SimpleNamespace(key="speaker"))
+
+    # a broker: its port is no web page
+    assert web({"web_port": None, "web_target": None}) is None
+    assert web({"web_port": 8080, "web_target": None}) == ("8080", "/", "http")
+    # an app of the user's own: its first port
+    assert web(None) == ("1883", "/", "http")

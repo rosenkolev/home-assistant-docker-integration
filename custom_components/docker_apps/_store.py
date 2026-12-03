@@ -541,7 +541,11 @@ def parse_runtipi(
         source=_link(config.get("source")),
         author=_text(config.get("author")),
         content_hash=_hash(config_text, compose),
-        web_port=_port(config.get("port")) if web_target != 3001 else web_port,
+        # the store's port, unless it is the HTTPS port of a linuxserver desktop
+        # image (Uptime Kuma also listens on 3001, over HTTP)
+        web_port=web_port
+        if web_scheme == "https" and web_port
+        else _port(config.get("port")),
         web_target=web_target,
         web_scheme=web_scheme,
         variables=variables,

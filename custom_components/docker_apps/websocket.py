@@ -134,7 +134,9 @@ def ws_state(
                 "configurable": manager.can_edit(app)
                 and manager.override_path(app) is not None,
                 "managed": settings.managed,
-                "launcher": manager.in_launcher(app.key),
+                "launcher": manager.in_launcher(
+                    app.key, app_web(runtime, app) is not None
+                ),
                 "version": manager.display_version(app, data),
                 "store": bool(settings.store),
                 # the repository the app was installed from
@@ -254,6 +256,8 @@ def ws_store(
                     "icon": a.icon,
                     "categories": a.categories,
                     "version": a.version,
+                    # no web UI: runs in the background (a broker, a database)
+                    "service": not a.web_port,
                     "supported": a.supports(arch),
                     # one copy per app, from any repository
                     "installed": runtime.manager.installed_as(a, data),
@@ -298,25 +302,7 @@ async def ws_store_app(
             parse_definition(safe_load(app.compose)),
         )
     )
-    data = runtime.docker.data
-    detail["requires"] = [
-        {
-            "app": r.app,
-            "required": r.required,
-            "installed": runtime.manager.find_app(r.app, data) is not None,
-        }
-        for r in definition.requires
-        if r.app
-    ]
-    detail["entities"] = [
-        {"key": e.key, "name": e.name, "platform": e.platform}
-        for e in definition.entities.values()
-    ]
-    detail["mqtt"] = (
-        {"available": bool(mqtt_values(hass, definition.mqtt))}
-        if definition.mqtt
-        else None
-    )
+    detail.update(definition_info(hass, runtime, definition))
     detail["ports"] = await runtime.manager.async_check_ports(app, runtime.docker.data)
     connection.send_result(msg["id"], detail)
 
@@ -357,11 +343,13 @@ async def ws_store_ports(
     }
 )
 @websocket_api.require_admin
-@callback
-def ws_app_about(
+@websocket_api.async_response
+async def ws_app_about(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
 ) -> None:
-    """What the store says about an installed app: description, tips, services."""
+    """An installed app, shown like the install dialog shows a store app: what the
+    store says about it, its services, what it requires, its entities, the ports
+    it publishes and the host access the user allowed."""
     _, runtime = get_runtime(hass)
     app = runtime.docker.data.apps.get(msg["app"])
     if app is None:
@@ -371,9 +359,26 @@ def ws_app_about(
     listed = installed_from(runtime, store)
     repository = runtime.catalog.repositories.get(store.get("repo_id"))
     language = msg.get("language")
+    try:
+        services = await runtime.manager.async_services(app, language)
+    except (AppError, ComposeError, OSError):
+        services = []  # files that can't be read: the rest is still worth showing
+    definition = runtime.manager.definitions.get(app.key) or AppDefinition()
+    ports = sorted(
+        {
+            int(host)
+            for c in runtime.docker.data.app_containers(app.key)
+            for mapping in c.ports
+            if (host := mapping.split(":", 1)[0]).isdigit()
+        }
+    )
     connection.send_result(
         msg["id"],
         {
+            **definition_info(hass, runtime, definition),
+            "services": services,
+            "ports": ports,
+            "access": store.get("access") or [],
             "listed": listed is not None,
             "tagline": listed.text("tagline", language) if listed else "",
             "description": listed.text("description", language) if listed else "",
@@ -387,6 +392,32 @@ def ws_app_about(
             "repository_url": repository_page(repository.url) if repository else None,
         },
     )
+
+
+def definition_info(hass: HomeAssistant, runtime, definition: AppDefinition) -> dict:
+    """What an app's x-docker-apps says it needs and adds: the same in the install
+    and the about dialog."""
+    data = runtime.docker.data
+    return {
+        "requires": [
+            {
+                "app": r.app,
+                "required": r.required,
+                "installed": runtime.manager.find_app(r.app, data) is not None,
+            }
+            for r in definition.requires
+            if r.app
+        ],
+        "entities": [
+            {"key": e.key, "name": e.name, "platform": e.platform}
+            for e in definition.entities.values()
+        ],
+        "mqtt": (
+            {"available": bool(mqtt_values(hass, definition.mqtt))}
+            if definition.mqtt
+            else None
+        ),
+    }
 
 
 def repository_page(url: str) -> str | None:

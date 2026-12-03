@@ -99,7 +99,8 @@ The install dialog checks the app's ports first. When the web port is taken, the
 
 The app menu in the panel has two dialogs for apps with a `compose.override.yaml` (every store app):
 
-* **Settings & passwords:** the environment variables of each container, as compose resolves them. Passwords are hidden until you show them.
+* **Settings & passwords:** the environment variables of each container, as compose resolves them. Passwords are hidden until you show them; every value has a copy button.
+* **About:** the store's description, notes and links, and, like the install dialog, what the app requires, its containers (optional ones on or off), its entities, the ports it publishes and the host access allowed on install.
 * **Folders & volumes:** the folders and Docker volumes of each container. Add a host folder or a named volume, optionally read-only; suggestions list the folders of Home Assistant, the Docker volumes and the folders other apps use. The folders that come with the app are locked: removing them can lose the app's data.
 
 Saving writes only your changes to `compose.override.yaml` and recreates the changed containers. If the new containers can't be created, the file is put back and the app keeps running as before.
@@ -222,7 +223,7 @@ show_usage: false    # optional, true shows CPU and memory under each app
 
 The options can also be set in the card's visual editor. CPU is in % of the whole host.
 
-The card shows each app with **Show in app launcher** turned on (in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps. Tap an app to open its web UI; an app without a web port opens its details.
+The card shows each app with **Show in app launcher** turned on (in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps and for services (store apps without a web UI, such as an MQTT broker; the panel marks them **Service**). Tap an app to open its web UI; an app without a web port opens its details.
 
 ## Actions
 

@@ -129,8 +129,9 @@ const markdown = (root, selector, text) => {
 };
 
 // services of an app, with what the app says about them and their variables,
-// ports and folders; optional ones get a switch (`on`: installed, else `enabled`)
-const serviceList = (services) =>
+// ports and folders; optional ones get a switch (`on`: installed, else `enabled`),
+// or read-only an on or off chip
+const serviceList = (services, readOnly = false) =>
   `<ul class="list services">${services
     .map((s) => {
       const notes = [
@@ -142,7 +143,9 @@ const serviceList = (services) =>
       );
       const on = s.on ?? s.enabled;
       // the switch after the name: names line up, required ones have none
-      const name = s.optional
+      const name = s.optional && readOnly
+        ? `<b>${esc(s.name)}</b> <span class="chip ${on ? "ok" : "off"}">${t(on ? "On" : "Off")}</span>`
+        : s.optional
         ? `<b>${esc(s.name)}</b> <label class="toggle" title="${t("On or off")}"><input type="checkbox" data-service="${esc(s.name)}" aria-label="${esc(s.name)}" ${on ? "checked" : ""}></label>`
         : `<b>${esc(s.name)}</b>`;
       const needed = s.needed_by?.length ? `<div class="muted">${esc(t("Needed by {apps}", { apps: s.needed_by.join(", ") }))}</div>` : "";
@@ -159,6 +162,46 @@ const ENTITY_ICONS = {
   number: "ray-vertex",
   switch: "toggle-switch-outline",
 };
+
+// what an app needs and adds (x-docker-apps), shown the same way in the install
+// and the about dialog; read-only in about
+const appSections = (app, readOnly = false) => {
+  // an app required with `required: false` is used only when it is installed
+  const required = (app.requires || []).filter((r) => r.required !== false);
+  const optional = (app.requires || []).filter((r) => r.required === false);
+  const services = app.services || [];
+  const optionalCount = services.filter((s) => s.optional).length;
+  return `
+    ${required.length ? `<div class="banner ${required.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">${esc(t("Requires {apps}. It is started before this app.", { apps: required.map((r) => `${r.app}${r.installed ? "" : ` (${t("not installed: install it first")})`}`).join(", ") }))}</div></div>` : ""}
+    ${optional.length ? `<div class="banner">${icon("link-variant")}<div class="grow">${esc(t("Uses {apps} when installed: started before this app.", { apps: optional.map((r) => r.app).join(", ") }))}</div></div>` : ""}
+    ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${t(app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later.")}</div></div>` : ""}
+    ${services.length ? fold(esc(t(optionalCount ? "Containers · {n}, {optional} optional" : "Containers · {n}", { n: services.length, optional: optionalCount })), serviceList(services, readOnly)) : ""}
+    ${app.entities?.length ? fold(esc(t("Entities · {n}", { n: app.entities.length })), `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(t(e.platform.replace("_", " ")))}</span></li>`).join("")}</ul><div class="muted hint">${t("Added to Home Assistant on the app's device.")}</div>`) : ""}`;
+};
+
+// copies a text; navigator.clipboard is only there on https (and localhost), a
+// Home Assistant on http copies through a hidden field in the open dialog
+const copyText = async (text, root) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.cssText = "position: fixed; opacity: 0; pointer-events: none";
+    root.append(field);
+    field.select();
+    const copied = document.execCommand("copy");
+    field.remove();
+    return copied;
+  }
+};
+
+// an app without a web UI runs in the background: a service (a broker, a database)
+// (known only for store apps: another app may serve its UI on the host network)
+const serviceChip = () =>
+  `<span class="chip off" title="${esc(t("No web UI: it runs in the background"))}">${icon("cog-outline")}${t("Service")}</span>`;
 
 // a warning for apps other apps require
 const requiredBy = (app) =>
@@ -220,6 +263,7 @@ const STYLE = `
   .row { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .grow { flex: 1; min-width: 0; }
   .name { font-weight: 500; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name .chip { margin-left: 6px; vertical-align: middle; font-weight: 400; }
   .muted { color: var(--secondary-text-color); font-size: 13px; }
   .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app-icon { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; flex: none;
@@ -344,7 +388,7 @@ const STYLE = `
   dialog::backdrop { background: rgba(0,0,0,.5); }
   dialog .head { display: flex; align-items: center; gap: 12px; padding: 18px 20px 8px; }
   dialog .head .name { font-size: 20px; }
-  dialog .body { padding: 8px 20px 16px; max-height: 70vh; overflow: auto; }
+  dialog .body { padding: 8px 20px 16px; max-height: 70vh; overflow: auto; overscroll-behavior: contain; }
   dialog .body li { overflow-wrap: anywhere; }
   .mount { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: center;
     padding: 10px 0; border-top: 1px solid var(--divider-color); }
@@ -777,7 +821,7 @@ class DockerAppsPanel extends HTMLElement {
           <div class="row">
             ${appIcon}
             <div class="grow">
-              <div class="name">${esc(app.name)}</div>
+              <div class="name">${esc(app.name)}${app.store && !app.web ? ` ${serviceChip()}` : ""}</div>
               <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="${t("Folder")}">${esc(app.key)}</span>` : ""}${app.source || app.source_removed ? ` · <span title="${t("Installed from")}">${esc(app.source || t("a removed repository"))}</span>` : ""}</div>
             </div>
             <span class="chip ${cls}">${icon(STATUS_ICONS[cls] || "circle-outline")}${esc(t(label))}</span>
@@ -906,7 +950,7 @@ class DockerAppsPanel extends HTMLElement {
     return `
       <div class="card"><div class="section">
         <div class="row">${appIcon}
-          <div class="grow"><div class="name">${esc(app.name)}</div>
+          <div class="grow"><div class="name">${esc(app.name)}${app.service ? ` ${serviceChip()}` : ""}</div>
           <div class="muted ellipsis">${esc(app.version)} · ${esc(repo?.name || "")}</div>
           <div class="ellipsis"><code class="app-id" title="${t("App ID")}">${esc(app.app_id)}</code></div></div>
           ${action}
@@ -1219,6 +1263,7 @@ class DockerAppsPanel extends HTMLElement {
         dialog.showModal();
         return;
       }
+      this._lockScroll(false);
       const closed = this._dialogClosed;
       this._dialogAction = this._dialogClosed = null;
       this._pendingConfirm?.(false);
@@ -1239,7 +1284,14 @@ class DockerAppsPanel extends HTMLElement {
       <div class="body">${body}</div>
       <div class="foot">${buttons}</div>`;
     dialog.showModal();
+    this._lockScroll(true);
     return dialog;
+  }
+
+  // the page behind an open dialog stays where it is (the backdrop says it is
+  // inactive); Home Assistant scrolls the document
+  _lockScroll(on) {
+    for (const element of [document.documentElement, document.body]) element.style.overflow = on ? "hidden" : "";
   }
 
   // resolves with onYes() on the yes button, null when the dialog is closed otherwise
@@ -1387,7 +1439,7 @@ class DockerAppsPanel extends HTMLElement {
         <div class="about-head">
           ${appIcon}
           <div class="grow">
-            <div class="about-title">${esc(app.name)}</div>
+            <div class="about-title">${esc(app.name)}${app.store && !app.web ? ` ${serviceChip()}` : ""}</div>
             ${about.tagline ? `<div class="muted">${esc(about.tagline)}</div>` : ""}
             ${about.categories.length ? `<div class="tags">${about.categories.map((c) => `<span class="chip off">${esc(c)}</span>`).join("")}</div>` : ""}
           </div>
@@ -1402,7 +1454,12 @@ class DockerAppsPanel extends HTMLElement {
         ${about.tips ? `<div class="notice tips">${icon("information-outline")}<div class="md grow" id="tips"></div></div>` : ""}
         ${about.listed
           ? `<div class="md about-text" id="description"></div>`
-          : `<div class="muted">${t("The store no longer lists this app, so its description is not available.")}</div>`}
+          : about.repository || about.repository_removed
+          ? `<div class="muted">${t("The store no longer lists this app, so its description is not available.")}</div>`
+          : ""}
+        ${appSections(about, true)}
+        ${about.ports.length ? `<div class="banner">${icon("lan")}<div class="grow">${t(about.ports.length > 1 ? "Exposed ports {ports}" : "Exposed port {ports}", { ports: about.ports.map((p) => `<code>${p}</code>`).join(", ") })}</div></div>` : ""}
+        ${about.access.length ? `<div class="banner">${icon("shield-alert-outline")}<div class="grow">${esc(t("Access to the host, allowed on install:"))}<ul class="list">${about.access.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div></div>` : ""}
       </div>`,
       `<button class="btn primary" data-r="close">${t("Close")}</button>`,
       true,
@@ -1479,6 +1536,7 @@ class DockerAppsPanel extends HTMLElement {
               <div class="row"><input class="mono grow" data-service="${esc(service)}" data-key="${esc(key)}"
                 type="${secret.test(key) ? "password" : "text"}" value="${esc(value ?? "")}">
               ${secret.test(key) ? `<button class="icon-btn small" data-r="reveal" title="${t("Show")}" aria-label="${t("Show")}">${icon("eye-outline")}</button>` : ""}
+              <button class="icon-btn small" data-r="copy-var" title="${t("Copy")}" aria-label="${t("Copy")}">${icon("content-copy")}</button>
               ${custom?.[service]?.includes(key) ? removeButton("remove-var") : ""}
               ${changed?.[service] && key in changed[service]
                 ? `<button class="icon-btn small" data-r="reset-var" data-value="${esc(changed[service][key] ?? "")}"
@@ -1500,6 +1558,11 @@ class DockerAppsPanel extends HTMLElement {
       if (r === "reveal") {
         const input = button.parentElement.querySelector("input");
         input.type = input.type === "password" ? "text" : "password";
+        return;
+      }
+      if (r === "copy-var") {
+        const input = button.parentElement.querySelector("input");
+        this._toast(t((await copyText(input.value, dialog)) ? "Copied" : "Copy failed"));
         return;
       }
       if (r === "add-var") {
@@ -1769,21 +1832,11 @@ class DockerAppsPanel extends HTMLElement {
              <input data-var="${esc(v.key)}" type="${inputType[v.type] || "text"}" value="${esc(v.default || "")}" ${v.required ? "required" : ""}>`,
       )
       .join("");
-    // an app required with `required: false` is used only when it is installed
-    const required = (app.requires || []).filter((r) => r.required !== false);
-    const optional = (app.requires || []).filter((r) => r.required === false);
     const dialog = await this._dialog(
       t("Install {name}", { name: app.name }),
       `<div class="md" id="description"></div>
        ${app.tips ? `<h3>${t("Notes")}</h3><div class="md" id="tips"></div>` : ""}
-       ${required.length ? `<div class="banner ${required.every((r) => r.installed) ? "" : "error"}">${icon("link-variant")}<div class="grow">${esc(t("Requires {apps}. It is started before this app.", { apps: required.map((r) => `${r.app}${r.installed ? "" : ` (${t("not installed: install it first")})`}`).join(", ") }))}</div></div>` : ""}
-       ${optional.length ? `<div class="banner">${icon("link-variant")}<div class="grow">${esc(t("Uses {apps} when installed: started before this app.", { apps: optional.map((r) => r.app).join(", ") }))}</div></div>` : ""}
-       ${app.mqtt ? `<div class="banner ${app.mqtt.available ? "" : "error"}">${icon("access-point-network")}<div class="grow">${t(app.mqtt.available ? "Connected to the broker of the MQTT integration: its entities appear in Home Assistant by themselves." : "This app adds its entities over MQTT. Set up the MQTT integration first, or set the broker in the app later.")}</div></div>` : ""}
-       ${fold(
-         esc(t(app.services.some((s) => s.optional) ? "Containers · {n}, {optional} optional" : "Containers · {n}", { n: app.services.length, optional: app.services.filter((s) => s.optional).length })),
-         serviceList(app.services),
-       )}
-       ${app.entities?.length ? fold(esc(t("Entities · {n}", { n: app.entities.length })), `<ul class="list">${app.entities.map((e) => `<li>${icon(ENTITY_ICONS[e.platform] || "shape-outline")} ${esc(e.name || e.key)} <span class="muted">${esc(t(e.platform.replace("_", " ")))}</span></li>`).join("")}</ul><div class="muted hint">${t("Added to Home Assistant on the app's device.")}</div>`) : ""}
+       ${appSections(app)}
        <label>${t("Name (compose project)")}</label><input id="app-name" value="${esc((app.name_en || app.name).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, ""))}">
        ${app.web_port ? `<label>${t("Web port")}</label><input data-var="APP_PORT" type="number" value="${esc(app.ports.web_port || app.web_port)}">` : ""}
        <div id="ports"></div>
@@ -1975,8 +2028,8 @@ class DockerAppsPanel extends HTMLElement {
     dialog.onchange = (ev) => {
       if (ev.target.id === "log-container") start(ev.target.value);
     };
-    this._dialogAction = (r) => {
-      if (r === "copy") navigator.clipboard?.writeText(output.textContent);
+    this._dialogAction = async (r) => {
+      if (r === "copy") this._toast(t((await copyText(output.textContent, dialog)) ? "Copied" : "Copy failed"));
     };
     this._dialogClosed = () => this._stopLogs();
     start(keys[0]);

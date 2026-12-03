@@ -279,6 +279,12 @@ export const TRANSLATIONS = {
     "Logs · {name}": "Дневници · {name}",
     "Follow": "Следене",
     "Copy": "Копиране",
+    "Copied": "Копирано",
+    "No web UI: it runs in the background": "Без уеб интерфейс: работи във фонов режим",
+    "Copy failed": "Копирането не успя",
+    "On": "Вкл.",
+    "Off": "Изкл.",
+    "Access to the host, allowed on install:": "Достъп до хоста, разрешен при инсталиране:",
 
     // clean up
     "Clean up…": "Почистване…",

@@ -63,6 +63,8 @@ if TYPE_CHECKING:
 
 # the polled answer is JSON for a few entities: more is refused
 MAX_RESPONSE = 1024 * 1024
+# seconds between polls of an app that just started, until it answers
+START_POLLS = (0, 2, 5, 10, 20, 30)
 UNIQUE_MARK = "_def_"
 FALSE_TEXTS = {"", "0", "false", "off", "no", "none", "null"}
 COMMAND_PLATFORMS = {Platform.BUTTON, Platform.NUMBER, Platform.SWITCH}
@@ -239,7 +241,21 @@ class AppHttp:
             raise HomeAssistantError(f"{self.app_key} is stopped")
         await self.async_request(command, value)
         if self.coordinator:
-            await self.coordinator.async_request_refresh()
+            # at once: a debounced refresh would show the old value for 10s
+            # after a second command
+            await self.coordinator.async_refresh()
+
+    async def async_poll_after_start(self) -> None:
+        """Poll an app that just started until it answers: right after its start
+        it may not listen yet, and the next poll would come only after the
+        interval (which can be an hour)."""
+        for delay in START_POLLS:
+            await asyncio.sleep(delay)
+            if self.coordinator is None or not self.running():
+                return
+            await self.coordinator.async_refresh()
+            if self.coordinator.last_update_success:
+                return
 
     def configure(self, definition: AppDefinition) -> None:
         """Use a new definition; the poll is made or changed to match."""
@@ -305,9 +321,7 @@ class AppEntities:
             running = http.running()
             if running and not http.was_running and http.coordinator is not None:
                 self.entry.async_create_background_task(
-                    self.hass,
-                    http.coordinator.async_request_refresh(),
-                    f"{DOMAIN} poll",
+                    self.hass, http.async_poll_after_start(), f"{DOMAIN} poll"
                 )
             http.was_running = running
 

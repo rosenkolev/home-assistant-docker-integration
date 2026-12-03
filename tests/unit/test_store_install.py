@@ -553,6 +553,8 @@ async def test__launcher_is_on_for_store_apps_and_off_for_found_ones(manager):
     await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
     assert manager.in_launcher("whoami")
     assert not manager.in_launcher("found-project")
+    # a service (a broker) has no web UI to open
+    assert not manager.in_launcher("whoami", has_web=False)
 
     await manager.async_configure("found-project", launcher=True)
     await manager.async_configure("whoami", launcher=False)

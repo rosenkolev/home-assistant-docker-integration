@@ -786,11 +786,13 @@ class AppManager:
     def is_managed(self, app_key: str) -> bool:
         return self.get(app_key).managed
 
-    def in_launcher(self, app_key: str) -> bool:
+    def in_launcher(self, app_key: str, has_web: bool = True) -> bool:
+        """Shown in the app launcher: the user's choice, else store apps with a web
+        UI (a service such as a broker has nothing to open)."""
         settings = self.get(app_key)
-        return (
-            settings.launcher if settings.launcher is not None else bool(settings.store)
-        )
+        if settings.launcher is not None:
+            return settings.launcher
+        return bool(settings.store) and has_web
 
     async def async_configure(self, app_key: str, **changes) -> None:
         """Change AppSettings fields; empty strings and lists clear a field."""

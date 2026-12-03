@@ -66,3 +66,5 @@ custom_components/docker_apps
 Tests in `tests/unit` are plain pytest and run on every OS. They use `tests/fake_docker.py`, an in-memory Docker engine, and real files in `tmp_path`.
 
 Write tests that don't depend on the OS: use POSIX-style host paths in strings and `tmp_path` for real files.
+
+Before a release, run the manual scenarios of the [regression test plan](docs/TEST-PLAN.md) in the sandbox (`scripts/sandbox.sh`).

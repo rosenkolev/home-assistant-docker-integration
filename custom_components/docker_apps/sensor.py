@@ -98,7 +98,7 @@ class AppStatusSensor(AppEntity, SensorEntity):
         return {
             # read by the Docker Apps dashboard cards
             "docker_app": self.app_key,
-            "launcher": manager.in_launcher(self.app_key),
+            "launcher": manager.in_launcher(self.app_key, web is not None),
             "web_port": web[0] if web else None,
             "web_path": web[1] if web else None,
             "web_scheme": web[2] if web else None,

@@ -239,6 +239,18 @@ async def test__websocket_commands(hass, entry):
     connection.send_error.assert_not_called()
 
 
+async def test__about_shows_what_the_install_dialog_shows(hass, entry):
+    connection = MagicMock()
+    running = set(hass._background_tasks)
+    websocket.ws_app_about(hass, connection, {"id": 1, "app": "immich"})
+    await asyncio.gather(*(hass._background_tasks - running))
+    connection.send_error.assert_not_called()
+    about = connection.send_result.call_args[0][1]
+    assert {s["name"] for s in about["services"]} >= {"database", "redis"}
+    for key in ("requires", "entities", "mqtt", "ports", "access"):
+        assert key in about
+
+
 async def test__state_should_tell_why_a_container_failed(hass, entry, docker):
     server = next(c for c in docker.containers.values() if "server" in c["Names"][0])
     server.update(State="exited", ExitCode=1)

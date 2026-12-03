@@ -35,8 +35,9 @@ def app_unique_id(entry_id: str, app_key: str, key: str) -> str:
 def app_web(runtime: DockerAppsRuntime, app: AppInfo) -> tuple[str, str, str] | None:
     """Port, path and scheme of the app web UI.
 
-    For a store app, the host port published for its web container port; else the
-    store port, else the first published TCP port.
+    For a store app, the host port published for its web container port, else the
+    store port; a store app without one has no web UI (a broker, a database). For
+    other apps, the first published TCP port.
     """
     settings = runtime.manager.get(app.key)
     store = settings.store or {}
@@ -54,7 +55,10 @@ def app_web(runtime: DockerAppsRuntime, app: AppInfo) -> tuple[str, str, str] | 
     port = next(
         (host for host, inner in mappings if target and inner == str(target)), None
     )
-    port = port or store.get("web_port") or next((host for host, _ in mappings), None)
+    if store:
+        port = port or store.get("web_port")
+    else:
+        port = next((host for host, _ in mappings), None)
     if not port:
         return None
     return str(port), store.get("web_path") or "/", scheme or "http"
