@@ -194,6 +194,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         docker.async_add_listener(lambda: async_update_app_devices(hass, entry))
     )
 
+    # the app devices exist once the platforms are set up
+    async_link_mqtt_devices(hass, entry)
+
     @callback
     def device_changed(event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
         # an app announces its MQTT devices once it runs: link them as they come
