@@ -93,7 +93,7 @@ compose.override.yaml   # your changes (devices, extra volumes, ...), kept acros
 
 Store apps are managed: when the store publishes a new package, it shows in **Settings > Updates**.
 
-The install dialog checks the app's ports first. When the web port is taken, the next free one is filled in; a taken fixed port blocks the install. Apps that only work over HTTPS (linuxserver.io desktop images such as VS Code) open with `https://`. An install keeps running when the page is closed; the store shows it as **Installing…**, and a failed install leaves a notification.
+The install dialog checks the app's ports first. When the web port is taken, the next free one is filled in; a taken fixed port blocks the install. A fixed container name (`container_name`) held by a container outside the app (a test container started by hand) stops an install or update before any change; the error names that container and its image. Apps that only work over HTTPS (linuxserver.io desktop images such as VS Code) open with `https://`. An install keeps running when the page is closed; the store shows it as **Installing…**, and a failed install leaves a notification.
 
 ## App settings
 

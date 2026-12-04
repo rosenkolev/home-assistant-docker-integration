@@ -17,6 +17,7 @@ from custom_components.docker_apps.apps import (
     AppError,
     AppManager,
     HostAccessError,
+    fixed_container_names,
     host_ports_in_use,
 )
 from tests.fake_docker import FakeDocker, FakeRegistry
@@ -234,6 +235,82 @@ async def test__install_refuses_port_conflicts(manager):
     data = await manager.client.async_fetch()
     with pytest.raises(AppError, match="8099"):
         await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
+
+
+def named_app(version: str, tipi: int):
+    """The app with a fixed container name, as many store apps have."""
+    config = {**CONFIG, "version": version, "tipi_version": tipi}
+    compose = COMPOSE.replace("v1.10.0", f"v{version}").replace(
+        "    image:", "    container_name: whoami-web\n    image:"
+    )
+    return parse_runtipi(json.dumps(config), compose, None, "tipi")
+
+
+async def test__install_refuses_a_container_name_in_use(manager, tmp_path):
+    # a test container run by hand with the app's name
+    manager.client.add_container("whoami-web", "whoami:test")
+    data = await manager.client.async_fetch()
+    with pytest.raises(AppError, match=r"whoami-web \(image whoami:test\)"):
+        await manager.async_install_store_app(named_app("1.10.0", 3), data=data)
+    assert not (tmp_path / "apps" / "whoami").exists()
+    assert len(manager.client.containers) == 1
+
+
+async def test__update_refuses_a_container_name_in_use_before_any_change(
+    manager, tmp_path
+):
+    await manager.async_install_store_app(
+        store_app("1.10.0", 3), data=await manager.client.async_fetch()
+    )
+    compose = (tmp_path / "apps" / "whoami" / "compose.yaml").read_text("utf-8")
+    manager.client.add_container("whoami-web", "nginx", project="web", service="web")
+    data = await manager.client.async_fetch()
+    new = named_app("1.11.0", 4)
+    update = (await manager.async_check_updates(data, {new.id: new}))["whoami"]
+
+    with pytest.raises(AppError, match=r"whoami-web \(image nginx, app web\)"):
+        await manager.async_update(data.apps["whoami"], update, data)
+    assert (tmp_path / "apps" / "whoami" / "compose.yaml").read_text("utf-8") == compose
+    assert not manager.get("whoami").history
+
+
+async def test__update_of_an_app_with_fixed_names_recreates_its_own(manager):
+    await manager.async_install_store_app(
+        named_app("1.10.0", 3), data=await manager.client.async_fetch()
+    )
+    data = await manager.client.async_fetch()
+    new = named_app("1.11.0", 4)
+    update = (await manager.async_check_updates(data, {new.id: new}))["whoami"]
+    await manager.async_update(data.apps["whoami"], update, data)
+    (container,) = manager.client.containers.values()
+    assert container["Names"] == ["/whoami-web"]
+    assert container["Image"] == "traefik/whoami:v1.11.0"
+
+
+def test__fixed_names_skip_services_that_are_off():
+    compose = {
+        "services": {
+            "web": {"container_name": "web"},
+            "tools": {"container_name": "tools", "profiles": ["tools"]},
+            "extra": {"container_name": "extra"},
+            "cache": {"container_name": "cache"},
+            "plain": {"image": "x"},
+        }
+    }
+    override = {
+        "services": {
+            "extra": {"profiles": ["off"]},
+            "cache": {"container_name": "my-cache"},
+        }
+    }
+    assert fixed_container_names(compose, override) == {
+        "web": "web",
+        "my-cache": "cache",
+    }
+    # the choices of the install dialog win
+    assert set(
+        fixed_container_names(compose, override, {"tools": True, "web": False})
+    ) == {"tools", "my-cache"}
 
 
 async def test__failed_install_leaves_nothing_behind(manager, tmp_path, monkeypatch):

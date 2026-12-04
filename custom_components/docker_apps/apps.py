@@ -174,6 +174,42 @@ def parse_override(text: str | None, path: str) -> dict:
     return override
 
 
+def fixed_container_names(
+    compose: dict, override: dict, choices: dict[str, bool] | None = None
+) -> dict[str, str]:
+    """Fixed container names of the services that will run, as {name: service}.
+    A service is off when the user turned it off (now, or in the override) or by
+    its own compose profile."""
+    names: dict[str, str] = {}
+    overrides = override.get("services") or {}
+    for service, spec in (compose.get("services") or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        own = overrides.get(service)
+        own = own if isinstance(own, dict) else {}
+        on = (choices or {}).get(service)
+        if on is None:
+            # `!reset` (turned on) is not a list
+            profiles = own.get("profiles", spec.get("profiles"))
+            on = not (isinstance(profiles, list) and profiles)
+        name = own.get("container_name") or spec.get("container_name")
+        if on and isinstance(name, str) and name:
+            names[name] = service
+    return names
+
+
+def container_name_conflicts(
+    names: dict[str, str], project: str, data: DockerData
+) -> list[str]:
+    """Containers outside the project that hold one of its fixed names: compose
+    can't create the app's container while one of them is there."""
+    return [
+        f"{name} (image {c.image}" + (f", app {c.app_key})" if c.project else ")")
+        for c in data.containers.values()
+        if (name := c.name) in names and c.project != project
+    ]
+
+
 def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
     """Only optional services can be turned off."""
     for name, on in wanted.items():
@@ -2315,7 +2351,9 @@ class AppManager:
             # and CasaOS apps installed before keep their data folder
             own = installed.get("own_data_folder", False) if installed else True
 
-            def prepare() -> tuple[str, dict[str, str], list[str], set[int], set[str]]:
+            def prepare() -> (
+                tuple[str, dict[str, str], list[str], set[int], set[str], dict]
+            ):
                 # rendering and parsing YAML take a while: not in the loop
                 compose, env = self._render(store_app, app_key, values, rename, own)
                 try:
@@ -2323,8 +2361,15 @@ class AppManager:
                 except ValueError as err:
                     raise AppError(f"{store_app.name}: {err}") from err
                 access = self._access(compose, env, app_key)
-                ports = published_ports(interpolate(compose, env))
-                return compose, env, access, ports, set(parse_services(compose))
+                rendered = interpolate(compose, env)
+                return (
+                    compose,
+                    env,
+                    access,
+                    published_ports(rendered),
+                    set(parse_services(compose)),
+                    safe_load(rendered) or {},
+                )
 
             (
                 compose,
@@ -2332,6 +2377,7 @@ class AppManager:
                 access,
                 wanted,
                 package_services,
+                rendered,
             ) = await self.hass.async_add_executor_job(prepare)
             check_choices(
                 {n: {"optional": s.optional} for n, s in definition.services.items()},
@@ -2357,9 +2403,20 @@ class AppManager:
                     )
 
             # a broken override would stop the update halfway: refused before any change
-            await self.hass.async_add_executor_job(
+            override = await self.hass.async_add_executor_job(
                 parse_override, await self._read(override_path), override_path
             )
+            # a container outside the app with one of its fixed names (a test
+            # container, an earlier install) would stop it halfway: refused first
+            if conflicts := container_name_conflicts(
+                fixed_container_names(rendered, override, services),
+                app_key,
+                data or await self.client.async_fetch(),
+            ):
+                raise AppError(
+                    f"container names already in use: {'; '.join(conflicts)}. "
+                    "Remove or rename those containers first."
+                )
             backup = None
             started: list[str] = []
             failure: UpdateKeptError | None = None

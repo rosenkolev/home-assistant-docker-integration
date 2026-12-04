@@ -205,9 +205,11 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * And a service only the newer version had is dropped from the override
 
 **Scenario: a container name in use**
-* Given a container outside the app holds the app's fixed container name
-* When I update
-* Then the error names the container
+* Given a container outside the app holds the app's fixed container name (`docker run --name bluetooth-to-speaker ...`)
+* When I install or update the app
+* Then it is refused before any change, and the error names the container and its image
+* When I remove that container and update again
+* Then the update goes ahead
 
 **Scenario: image updates of an own app**
 * Given a managed compose project with an older image tag
