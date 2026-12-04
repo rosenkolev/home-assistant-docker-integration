@@ -76,6 +76,7 @@ export const TRANSLATIONS = {
     "{n} containers": "{n} контейнера",
     "1 entity": "1 обект",
     "{n} entities": "{n} обекта",
+    "Entities of the app and of the devices connected via it (MQTT)": "Обектите на приложението и на устройствата, свързани чрез него (MQTT)",
     "up {time}": "работи от {time}",
     "stopped {time} ago": "спрян преди {time}",
     "{n} restarts": "{n} рестартирания",

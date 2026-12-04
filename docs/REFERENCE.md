@@ -44,7 +44,7 @@ About **5 entities per app**, no matter how many containers the app has. Contain
 | `sensor.docker_<host>_images` | Images on the host |
 | `sensor.docker_<host>_reclaimable_space` | Space that prune can free (checked hourly) |
 
-Each app is a device, linked to the Docker host device. The device page has a **Visit** link to the app's web UI. When an app is removed, its device and entities are removed too.
+Each app is a device, linked to the Docker host device. The device page has a **Visit** link to the app's web UI. When an app is removed, its device and entities are removed too. The MQTT devices of an app with `mqtt` show as connected via the app's device: the ones whose web link (`configuration_url`) is the app's web port, and the devices connected via those. The app card shows how many entities the app and these devices have, linked to the entities page.
 
 ## Updates
 

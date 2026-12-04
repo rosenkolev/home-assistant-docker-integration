@@ -249,6 +249,14 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * When I start it
 * Then they show values within seconds, also when the app takes a moment to listen, not after the interval
 
+**Scenario: MQTT devices of an app** ★
+* Given Bluetooth to HDMI-CEC installed, with the MQTT integration
+* Then its MQTT gateway devices show "connected via" the app's device, and its TVs stay connected via the gateways
+* And the app's device page lists them as connected devices
+* And the app card shows "{n} entities", and the link opens the entities page with the entities of the app and these devices
+* When Home Assistant restarts
+* Then the links stay
+
 **Scenario: admin only**
 * Given an entity with `admin: true`
 * When a non-admin user presses it

@@ -145,6 +145,67 @@ def async_update_app_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) 
         }
         if changes:
             registry.async_update_device(device.id, **changes)
+    # an app's web port can change, or its device was only just added
+    async_link_mqtt_devices(hass, entry)
+
+
+def _url_port(url: str | None) -> int | None:
+    try:
+        return urlparse(url).port if url else None
+    except ValueError:
+        return None
+
+
+@callback
+def async_link_mqtt_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) -> None:
+    """Show the MQTT devices an app announces as connected via the app's device.
+
+    Only apps that use MQTT (`mqtt` in x-docker-apps), and only MQTT devices that
+    are not connected via another device: the ones whose web link is the app's web
+    port. Devices the app connects via them (a TV via its HDMI gateway) follow.
+    MQTT discovery keeps the link, as it sets `via_device` only when the app sends
+    one.
+    """
+    runtime = entry.runtime_data
+    registry = dr.async_get(hass)
+    by_port: dict[int, str] = {}
+    for app in runtime.docker.data.apps.values():
+        definition = runtime.manager.definitions.get(app.key)
+        if definition is None or not definition.mqtt:
+            continue
+        web = app_web(runtime, app)
+        device = registry.async_get_device_by_identifier(
+            app_identifier(entry.entry_id, app.key), entry.entry_id
+        )
+        if web and device:
+            by_port[int(web[0])] = device.id
+    if not by_port:
+        return
+    for mqtt_entry in hass.config_entries.async_entries("mqtt"):
+        for device in dr.async_entries_for_config_entry(registry, mqtt_entry.entry_id):
+            if device.via_device_id is None and (
+                app_device := by_port.get(_url_port(device.configuration_url))
+            ):
+                registry.async_update_device(device.id, via_device_id=app_device)
+
+
+def connected_devices(registry: dr.DeviceRegistry) -> dict[str, list[str]]:
+    """The devices connected via each device."""
+    children: dict[str, list[str]] = {}
+    for item in registry.devices:
+        # newer Home Assistant iterates the entries, older the device ids
+        device = registry.async_get(item) if isinstance(item, str) else item
+        if device and device.via_device_id:
+            children.setdefault(device.via_device_id, []).append(device.id)
+    return children
+
+
+def device_tree(children: dict[str, list[str]], device_id: str) -> list[str]:
+    """A device and the devices connected via it, at any depth."""
+    found = [device_id]
+    for current in found:
+        found.extend(c for c in children.get(current, ()) if c not in found)
+    return found
 
 
 class HostEntity(CoordinatorEntity):

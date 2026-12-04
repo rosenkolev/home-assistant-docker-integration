@@ -10,7 +10,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.frontend import add_extra_js_url, async_remove_panel
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -56,6 +56,7 @@ from .coordinator import (
 from .entity import (
     app_identifier,
     async_forget_app,
+    async_link_mqtt_devices,
     async_remove_stale_devices,
     async_update_app_devices,
     host_identifier,
@@ -72,7 +73,7 @@ PLATFORMS = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_VERSION = "79"
+PANEL_VERSION = "80"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -192,6 +193,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
     entry.async_on_unload(
         docker.async_add_listener(lambda: async_update_app_devices(hass, entry))
     )
+
+    @callback
+    def device_changed(event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
+        # an app announces its MQTT devices once it runs: link them as they come
+        if event.data["action"] == "create" or "configuration_url" in event.data.get(
+            "changes", {}
+        ):
+            async_link_mqtt_devices(hass, entry)
+
+    entry.async_on_unload(
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, device_changed)
+    )
     entry.async_on_unload(
         docker.async_add_listener(runtime.app_entities.async_poll_started)
     )
@@ -199,6 +212,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
     async def refresh_definitions() -> None:
         if await manager.async_refresh_definitions(docker.data):
             runtime.app_entities.async_sync()
+            async_link_mqtt_devices(hass, entry)
 
     entry.async_on_unload(
         docker.async_add_listener(

@@ -4,7 +4,7 @@ from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from custom_components.docker_apps import (
     DOMAIN,
     async_remove_config_entry_device,
+    async_update_app_devices,
     config_flow,
     websocket,
 )
@@ -573,3 +574,65 @@ async def test__only_removed_app_devices_can_be_deleted(hass, entry):
     assert not any(
         [await async_remove_config_entry_device(hass, entry, d) for d in devices]
     )
+
+
+async def test__mqtt_devices_of_an_app_are_connected_via_its_device(hass, entry):
+    from custom_components.docker_apps._definition import AppDefinition
+    from custom_components.docker_apps.entity import app_web
+
+    runtime = entry.runtime_data
+    port = app_web(runtime, runtime.docker.data.apps["immich"])[0]
+    mqtt = ConfigEntry(
+        domain="mqtt",
+        title="MQTT",
+        data={},
+        options={},
+        source="user",
+        version=1,
+        minor_version=1,
+        unique_id=None,
+        discovery_keys=MappingProxyType({}),
+        subentries_data=None,
+    )
+    hass.config_entries._entries[mqtt.entry_id] = mqtt
+    devices = dr.async_get(hass)
+
+    def mqtt_device(name, url=None, via_device_id=None):
+        return devices.async_get_or_create(
+            config_entry_id=mqtt.entry_id,
+            identifiers={("mqtt", name)},
+            name=name,
+            configuration_url=url,
+            via_device_id=via_device_id,
+        )
+
+    other = mqtt_device("other", "http://192.168.0.2:1/")
+    gateway = mqtt_device("gateway", f"http://192.168.0.96:{port}/#cec0")
+    tv = mqtt_device("tv", via_device_id=gateway.id)
+    er.async_get(hass).async_get_or_create(
+        "button", "mqtt", "tv_power", device_id=tv.id, config_entry=mqtt
+    )
+    app = devices.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_immich"), entry.entry_id
+    )
+
+    # an app without MQTT gets no devices
+    async_update_app_devices(hass, entry)
+    assert devices.async_get(gateway.id).via_device_id is None
+
+    runtime.manager.definitions["immich"] = AppDefinition(mqtt={"host": "MQTT_HOST"})
+    async_update_app_devices(hass, entry)
+    assert devices.async_get(gateway.id).via_device_id == app.id
+    assert devices.async_get(tv.id).via_device_id == gateway.id
+    assert devices.async_get(other.id).via_device_id is None
+
+    connection = MagicMock()
+    websocket.ws_state(hass, connection, {"id": 1})
+    immich = next(
+        a
+        for a in connection.send_result.call_args[0][1]["apps"]
+        if a["key"] == "immich"
+    )
+    assert immich["entity_devices"] == [app.id, gateway.id, tv.id]
+    own = len(er.async_entries_for_device(er.async_get(hass), app.id))
+    assert immich["entities"] == own + 1

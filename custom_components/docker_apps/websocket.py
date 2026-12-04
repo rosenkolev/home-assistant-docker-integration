@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from ._compose import ComposeError
@@ -21,7 +22,7 @@ from ._yaml import safe_load
 from .apps import AppError, mqtt_values
 from .catalog import CatalogError
 from .const import DOMAIN
-from .entity import app_identifier, app_web
+from .entity import app_identifier, app_web, connected_devices, device_tree
 from .services import MAX_TAIL, get_container, get_runtime
 
 
@@ -86,6 +87,8 @@ def ws_state(
     updates = runtime.updates.data or {}
     manager = runtime.manager
     devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    children = connected_devices(devices)
     required_by = manager.required_by(data)
     language = msg.get("language")
 
@@ -97,6 +100,16 @@ def ws_state(
             app_identifier(entry.entry_id, app.key), entry.entry_id
         )
         tracking = manager.service_images(app.key, data)
+        # the devices to list the app's entities of: its own when it declares
+        # entities (x-docker-apps), with the ones connected via it (MQTT); none
+        # for an app with only the entities every app has
+        tree = device_tree(children, device.id) if device else []
+        entity_devices = (
+            tree
+            if len(tree) > 1
+            or manager.definitions.get(app.key, AppDefinition()).entities
+            else []
+        )
         service_updates = {s.service: s for s in update.services} if update else {}
         containers = []
         for c in data.app_containers(app.key):
@@ -143,9 +156,10 @@ def ws_state(
                 "source": repository_name(runtime, settings.store, language),
                 "source_removed": repository_removed(runtime, settings.store),
                 "required_by": required_by.get(app.key, []),
-                # the entities the app declares (x-docker-apps)
-                "entities": len(
-                    manager.definitions.get(app.key, AppDefinition()).entities
+                "entity_devices": entity_devices,
+                "entities": sum(
+                    len(er.async_entries_for_device(entities, d))
+                    for d in entity_devices
                 ),
                 "include": settings.include,
                 "exclude": settings.exclude,

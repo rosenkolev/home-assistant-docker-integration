@@ -841,8 +841,8 @@ class DockerAppsPanel extends HTMLElement {
             ${icon("chevron-right")} ${esc(t(app.containers.length === 1 ? "1 container" : "{n} containers", { n: app.containers.length }))}
           </button>
           ${open ? app.containers.map((c) => this._renderContainer(app, c, readOnly, busy)).join("") : ""}
-          ${app.entities && app.device_id
-            ? `<a class="entities-link" href="/config/devices/device/${esc(app.device_id)}">${icon("shape-outline")}${esc(t(app.entities === 1 ? "1 entity" : "{n} entities", { n: app.entities }))}</a>`
+          ${app.entities && app.entity_devices?.length
+            ? `<a class="entities-link" href="/config/entities?device=${app.entity_devices.map(encodeURIComponent).join(",")}" title="${esc(t("Entities of the app and of the devices connected via it (MQTT)"))}">${icon("shape-outline")}${esc(t(app.entities === 1 ? "1 entity" : "{n} entities", { n: app.entities }))}</a>`
             : ""}
         </div>
         ${actions}
