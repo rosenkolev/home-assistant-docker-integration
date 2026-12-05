@@ -3,7 +3,7 @@
 
 Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deploy`, `tunnel`), before a release.
 
-* **Setup:** stores CasaOS official, Runtipi official and `rosenkolev/app-store` (Docker Apps).
+* **Setup:** stores CasaOS official, Runtipi official and `rosenkolev/docker-apps-store` (Docker Apps).
 * **Language:** run the panel scenarios in English, then the starred (★) ones in Bulgarian.
 * **Done when:** every scenario passes, and the Home Assistant log has no `docker_apps` errors.
 
