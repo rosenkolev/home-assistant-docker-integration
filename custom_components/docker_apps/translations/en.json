@@ -64,7 +64,13 @@
         },
         "reconfigure": {
           "title": "Refresh repository",
-          "description": "Download the app store repositories again now, to see new apps and versions in {url} and the others. Repositories that didn't change are skipped. The store also refreshes on its own with the update checks."
+          "description": "Download the app store repositories again now, to see new apps and versions in {url} and the others. Repositories that didn't change are skipped. The store also refreshes on its own with the update checks. A new URL (the repository moved or was renamed) keeps the apps installed from it as its apps, with their updates.",
+          "data": {
+            "url": "Repository URL"
+          },
+          "data_description": {
+            "url": "Change it only when the repository moved to another address."
+          }
         }
       },
       "error": {

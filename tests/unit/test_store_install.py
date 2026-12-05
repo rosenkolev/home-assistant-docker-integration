@@ -1059,3 +1059,28 @@ async def test__install_and_its_dialog_render_off_the_loop(manager, monkeypatch)
     assert ports["web_port"] and ports["access"] == []
     await manager.async_install_store_app(app, data=data)
     assert on_loop == [False, False]
+
+
+async def test__a_moved_repository_keeps_its_installed_apps(manager, tmp_path):
+    data = await manager.client.async_fetch()
+    app = store_app("1.10.0", 3)
+    key = await manager.async_install_store_app(app, data=data)
+    manager.settings[key].history.append({"store": {"repo_id": "tipi"}})
+    manager.settings["other"] = apps_module.AppSettings(store={"repo_id": "else"})
+
+    assert await manager.async_move_repository("tipi", "new-tipi") == [key]
+
+    assert manager.settings[key].store["repo_id"] == "new-tipi"
+    assert manager.settings[key].history[0]["store"]["repo_id"] == "new-tipi"
+    assert manager.settings["other"].store["repo_id"] == "else"
+    manifest = json.loads(
+        (tmp_path / "apps" / key / ".docker-apps" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["repo_id"] == "new-tipi"
+    assert manifest["id"] == f"new-tipi.{manifest['app_id']}"
+    # its updates come from the new address: the app is the store app there
+    moved = parse_runtipi(json.dumps(CONFIG), COMPOSE, None, "new-tipi")
+    assert manager.installed_as(moved, await manager.client.async_fetch()) == key
+    assert await manager.async_move_repository("tipi", "new-tipi") == []
