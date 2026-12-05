@@ -97,6 +97,11 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * When I use Refresh on a repository in the integration page
 * Then the app count in its title follows
 
+**Scenario: a repository at a new URL**
+* Given apps installed from a repository that moved or was renamed
+* When I use Refresh on it and change its URL to the new address
+* Then the repository loads from there and the apps keep their updates from it, with no "removed from the store" note
+
 ## 5. Install ★
 
 **Scenario: install a simple app**

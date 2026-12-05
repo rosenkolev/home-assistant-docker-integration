@@ -1,7 +1,7 @@
 import asyncio
 import copy
 from types import MappingProxyType, SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
@@ -18,6 +18,7 @@ from custom_components.docker_apps import (
     websocket,
 )
 from custom_components.docker_apps._docker_client import DockerError
+from custom_components.docker_apps.apps import AppSettings
 from custom_components.docker_apps.catalog import CatalogError
 from custom_components.docker_apps.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -470,6 +471,71 @@ async def test__repository_refresh_should_download_again_and_count_the_apps(
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert (await submit())["reason"] == "not_loaded"
+
+
+async def test__repository_at_a_new_url_keeps_the_apps_installed_from_it(
+    hass, entry, monkeypatch
+):
+    old = "https://github.com/me/app-store"
+    new = "https://github.com/me/docker-apps-store"
+    old_id, new_id = config_flow.repo_id_for(old), config_flow.repo_id_for(new)
+    runtime = entry.runtime_data
+    monkeypatch.setattr(runtime.updates, "async_check_now", AsyncMock())
+    runtime.manager.settings["web"] = AppSettings(
+        managed=True,
+        store={"repo_id": old_id, "app_id": "web", "name": "Web"},
+        history=[{"dir": "/x", "store": {"repo_id": old_id, "app_id": "web"}}],
+    )
+    for url in (old, "https://example.com/other"):
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                data=MappingProxyType(
+                    {"url": url, "kind": "docker_apps", "name": "app-store"}
+                ),
+                subentry_type="repository",
+                title="app-store (1 apps)",
+                unique_id=url,
+            ),
+        )
+    await hass.async_block_till_done()
+    subentry_id = next(k for k, s in entry.subentries.items() if s.data["url"] == old)
+    flows = hass.config_entries.subentries
+
+    async def submit(url):
+        result = await flows.async_init(
+            (entry.entry_id, "repository"),
+            context={"source": "reconfigure", "subentry_id": subentry_id},
+        )
+        return await flows.async_configure(result["flow_id"], {"url": url})
+
+    assert (await submit("https://example.com/other"))["reason"] == (
+        "already_configured"
+    )
+    with patch.object(
+        config_flow, "async_fetch_repository", side_effect=CatalogError("gone")
+    ), patch.object(config_flow, "async_get_clientsession"):
+        assert (await submit(new))["errors"] == {"base": "cannot_fetch"}
+    assert runtime.manager.settings["web"].store["repo_id"] == old_id
+
+    with patch.object(
+        config_flow,
+        "async_fetch_repository",
+        AsyncMock(return_value=([object(), object()], None, None)),
+    ), patch.object(config_flow, "async_get_clientsession"):
+        result = await submit(new + "/")
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    subentry = entry.subentries[subentry_id]
+    assert subentry.data["url"] == new
+    assert subentry.unique_id == new
+    assert subentry.title == "me/docker-apps-store (2 apps)"
+    assert subentry.data["name"] == "me/docker-apps-store"
+    settings = runtime.manager.settings["web"]
+    assert settings.store["repo_id"] == new_id
+    assert settings.history[0]["store"]["repo_id"] == new_id
+    assert new_id in runtime.catalog.repositories
+    assert old_id not in runtime.catalog.repositories
 
 
 ENTITIES = """
