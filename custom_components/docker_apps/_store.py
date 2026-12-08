@@ -34,6 +34,7 @@ from ._i18n import (
     text as _text,
 )
 from ._models import split_image
+from ._versions import parse_tag
 from ._yaml import safe_load
 
 _LOGGER = logging.getLogger(__name__)
@@ -128,8 +129,12 @@ class StoreApp:
     ) -> bool:
         if package_version is None:
             return False
-        if self.package_version.isdigit() and package_version.isdigit():
-            return int(self.package_version) > int(package_version)
+        store = parse_tag(self.package_version)
+        installed = parse_tag(package_version)
+        if store and installed and store[0] == installed[0]:
+            # same shape, such as 0.4.4 and 0.4.0: never offer an older version
+            if store[1] != installed[1]:
+                return store[1] > installed[1]
         if self.content_hash and content_hash:
             return self.content_hash != content_hash
         return self.package_version != package_version

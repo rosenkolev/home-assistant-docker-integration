@@ -304,6 +304,7 @@ def test__parse_runtipi_and_render():
     assert app.package_version == "240"
     assert app.is_newer_than("239", None)
     assert not app.is_newer_than("240", None)
+    assert not app.is_newer_than("241", None)
     compose, env = render_app(app, "immich", "/data/immich", "/data", {}, {"TZ": "UTC"})
     data = yaml.safe_load(compose)
     assert "networks" not in data
@@ -313,6 +314,17 @@ def test__parse_runtipi_and_render():
     assert env["APP_PORT"] == "8128"
     assert len(env["DB_PASSWORD"]) >= 32
     assert env["NAME"] == "home"
+
+
+def test__store_version_older_than_installed_is_not_an_update():
+    app = StoreApp(
+        "r/a", "r", "a", KIND_CASAOS, "A", "0.4.0", "0.4.0", content_hash="new"
+    )
+    assert not app.is_newer_than("0.4.4", "old")
+    assert app.is_newer_than("0.3.9", "old")
+    # same version, changed package
+    assert app.is_newer_than("0.4.0", "old")
+    assert not app.is_newer_than("0.4.0", "new")
 
 
 def test__render_under_another_name_renames_fixed_containers():
