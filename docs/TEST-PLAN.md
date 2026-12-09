@@ -190,6 +190,10 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * When I install the update
 * Then it runs on the new version, and my override and `.env` stay
 
+**Scenario: store has an older version**
+* Given an app installed at 0.4.4 and the store offers 0.4.0
+* Then no update is offered
+
 **Scenario: a broken override**
 * Given `compose.override.yaml` is not valid YAML
 * When I update
