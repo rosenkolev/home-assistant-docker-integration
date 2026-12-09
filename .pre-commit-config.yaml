@@ -1,3 +1,4 @@
+# cspell:words asyncio pyyaml
 repos:
 -   repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -13,28 +14,39 @@ repos:
     -   id: pretty-format-json
         args: [--indent=2,--no-sort-keys,--no-ensure-ascii]
     -   id: requirements-txt-fixer
+    # only files that mix endings: git keeps LF, a Windows checkout has CRLF
     -   id: mixed-line-ending
-        args: [--fix=lf]
--   repo: https://github.com/psf/black
-    rev: 25.1.0
+        args: [--fix=auto]
+# the same ruff as requirements.txt, so the hook and CI agree
+-   repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.3
     hooks:
-    -   id: black
+    -   id: ruff
+    -   id: ruff-format
+        files: ^(custom_components|tests)/
 -   repo: https://github.com/DavidAnson/markdownlint-cli2
     rev: v0.18.1
     hooks:
     - id: markdownlint-cli2
 -   repo: local
     hooks:
+    # pre-commit builds its own env: no .venv or python on PATH needed
+    # keep the versions in step with requirements.txt
     - id: pytest
       name: pytest
-      entry: python -m pytest tests
-      language: system
-      types: [python]
+      entry: pytest tests -q -p no:warnings
+      language: python
       pass_filenames: false
       always_run: true
+      additional_dependencies:
+        - homeassistant==2026.10.2
+        - pytest==9.0.3
+        - pytest-asyncio==1.4.0
+        - pytest-timeout
+        - pyyaml
+    # the files git tracks, like CI
     - id: cspell
       name: cspell
-      entry: npx -y cspell --no-progress **/*
+      entry: npx -y cspell --no-progress --no-summary --no-must-find-files
       language: system
-      pass_filenames: false
-      always_run: true
+      types: [text]

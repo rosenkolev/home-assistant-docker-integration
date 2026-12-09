@@ -50,13 +50,13 @@
   "config_subentries": {
     "repository": {
       "initiate_flow": {
-        "user": "Add app store repository"
+        "user": "Add app store"
       },
-      "entry_type": "App store repository",
+      "entry_type": "App store",
       "step": {
         "user": {
-          "title": "Add app store repository",
-          "description": "Pick a known repository or paste a URL: a GitHub repository or a `.zip` / `.tar.gz` archive.",
+          "title": "Add app store",
+          "description": "Pick a known app store or paste a URL: a GitHub repository or a `.zip` / `.tar.gz` archive.",
           "data": {
             "url": "Repository URL",
             "kind": "Format"
@@ -73,7 +73,7 @@
         "unknown_kind": "The format can't be detected. Choose it."
       },
       "abort": {
-        "already_configured": "This repository is already added.",
+        "already_configured": "This app store is already added.",
         "reconfigure_successful": "The repository is refreshed.",
         "not_loaded": "Docker Apps is not running. Load the integration first."
       }
@@ -383,7 +383,7 @@
     },
     "install": {
       "name": "Install app",
-      "description": "Install an app from an app store repository.",
+      "description": "Install an app from an app store.",
       "fields": {
         "store_app": {
           "name": "Store app",

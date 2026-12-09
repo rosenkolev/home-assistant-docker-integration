@@ -7,3 +7,6 @@ MD033:
   allowed_elements:
     - details
     - summary
+# Jekyll pages give their title in front matter and repeat it as the heading
+MD025:
+  front_matter_title: ""

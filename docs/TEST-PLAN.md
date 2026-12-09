@@ -1,4 +1,6 @@
 <!-- cspell:words mosquitto whoami Uptime -->
+<!-- markdownlint-disable MD032 MD036 -->
+<!-- scenarios are bold lines with lists right under them -->
 # Regression test plan
 
 Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deploy`, `tunnel`), before a release.
@@ -105,7 +107,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Given another app uses the default web port
 * Then the next free port is filled in
 * When I type a taken port
-* Then Install is disabled and "Use <port>" is offered
+* Then Install is disabled and "Use `<port>`" is offered
 
 **Scenario: a fixed port is taken**
 * Given port 1883 is in use
@@ -145,7 +147,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 
 **Scenario: an app without a web UI**
 * Given Eclipse Mosquitto in the store
-* Then its store row, card and About are marked "Service"
+* Then its store row, card and About are marked "Background"
 * When it is installed
 * Then its card and device have no Open link, and it is not in the app launcher
 
@@ -185,8 +187,8 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 
 ## 7. Updates and rollback
 
-**Scenario: store package update**
-* Given a store app with a newer package
+**Scenario: store app update**
+* Given a store app with a newer version in its store
 * When I install the update
 * Then it runs on the new version, and my override and `.env` stay
 

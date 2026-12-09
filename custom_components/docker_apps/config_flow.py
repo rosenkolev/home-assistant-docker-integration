@@ -223,7 +223,7 @@ class DockerAppsOptionsFlow(OptionsFlow):
 
 
 class RepositorySubentryFlow(ConfigSubentryFlow):
-    """Add an app store repository."""
+    """Add an app store."""
 
     _error = ""
 

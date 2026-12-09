@@ -61,7 +61,7 @@ Manual: copy `custom_components/docker_apps` into your `config/custom_components
 
 1. Open **Apps** in the sidebar. Your existing compose projects show up as **unmanaged**: monitored, but never changed.
 1. Turn **Managed** on for an app to get its updates in **Settings > Updates**.
-1. Add an app store: **Settings > Devices & services > Docker Apps > Add app store repository**, then install apps from the **App store** tab.
+1. Add an app store: **Settings > Devices & services > Docker Apps > Add app store**, then install apps from the **App store** tab.
 1. Add the **Docker Apps** card to a dashboard to open your apps with one tap:
 
    ![App launcher card](./images/launcher.jpg)

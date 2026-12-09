@@ -59,8 +59,9 @@ Each app has a **Managed** option:
 
 For a managed app:
 
-* **Same kind of tag:** `v2.1.0` moves to `v2.2.0`, `v2.1.0-rknn` to `v2.2.0-rknn`, never to `latest` or a release candidate. Floating tags such as `latest` are checked by image digest.
-* **One package:** all tracked services of the app move together. When the version comes from `.env` (`image: immich-server:${IMMICH_VERSION}`), the `.env` value changes; otherwise only the `image:` line changes, so comments and layout stay.
+* **Same kind of tag:** `v2.1.0` moves to `v2.2.0`, never to `latest` or a release candidate. Floating tags such as `latest` are checked by image digest.
+* **Same variant:** an image built for a CPU or GPU keeps its tag suffix: `v2.1.0-rknn` moves to `v2.2.0-rknn`.
+* **One app update:** all tracked services of the app move together. When the version comes from `.env` (`image: immich-server:${IMMICH_VERSION}`), the `.env` value changes; otherwise only the `image:` line changes, so comments and layout stay.
 * **Untracked images:** databases (postgres, mysql, mariadb, mongo, ...) and caches (redis, valkey, memcached, ...) are not updated with the app. Change the list in the integration options, or use the **Track** toggle per service in the panel. Untracked services still show when a newer version exists, and can be updated alone.
 * **Upstream compose (optional, per app):** the URL of the app's compose file for each release, with `{version}`, for example `https://github.com/immich-app/immich/releases/download/{version}/docker-compose.yml`. Services that the new version needs in a newer version are then updated with it. If it needs a new **database major version**, the update is **on hold**: Install is refused and a repair explains how to upgrade the database first.
 * **Rollback:** before an update the compose files and `.env` are backed up in `<app>/.docker-apps/history/`. After the update every container must be running and healthy; otherwise the backup is restored automatically. Older versions can be installed again from the update entity (last 3 kept).
@@ -70,7 +71,7 @@ For a managed app:
 
 ## App stores
 
-Add a repository in **Settings > Devices & services > Docker Apps > Add app store repository**. Known repositories are offered, or paste any URL:
+Add an app store in **Settings > Devices & services > Docker Apps > Add app store**. Known app stores are offered, or paste the URL of a repository or archive:
 
 | Format | URL |
 | - | - |
@@ -78,20 +79,20 @@ Add a repository in **Settings > Devices & services > Docker Apps > Add app stor
 | Runtipi | a GitHub repository (`https://github.com/runtipi/runtipi-appstore`) or an archive |
 | Docker Apps | a repository of plain compose files (`compose.yaml`) with the app info in `x-docker-apps` (see [The x-docker-apps block](#the-x-docker-apps-block)) |
 
-**Store name.** A repository can name itself: CasaOS in `store-config.json`, Docker Apps in `repository.yaml` (or `store-config.json`), both at the top of the repository. Runtipi repositories have no such file; they are called by their GitHub owner and name.
+**Store name.** An app store can name itself: CasaOS in `store-config.json`, Docker Apps in `repository.yaml` (or `store-config.json`), both at the top of the repository. Runtipi app stores have no such file; they are called by their GitHub owner and name.
 
 **Languages.** App names, taglines, descriptions, tips, release notes and service descriptions are shown in the language of your Home Assistant profile when the store has it (CasaOS and Docker Apps stores), else in English.
 
 Installed apps are plain compose projects in `<apps folder>/<name>/`:
 
 ```text
-compose.yaml            # from the store, replaced by package updates
+compose.yaml            # from the store, replaced when the store has a new version
 compose.override.yaml   # your changes (devices, extra volumes, ...), kept across updates
 .env                    # variables and generated secrets
 .docker-apps/           # store manifest and update history
 ```
 
-Store apps are managed: when the store publishes a new package, it shows in **Settings > Updates**.
+Store apps are managed: when the store publishes a new version, it shows in **Settings > Updates**.
 
 The install dialog checks the app's ports first. When the web port is taken, the next free one is filled in; a taken fixed port blocks the install. A fixed container name (`container_name`) held by a container outside the app (a test container started by hand) stops an install or update before any change; the error names that container and its image. Apps that only work over HTTPS (linuxserver.io desktop images such as VS Code) open with `https://`. An install keeps running when the page is closed; the store shows it as **Installing…**, and a failed install leaves a notification.
 
@@ -223,7 +224,7 @@ show_usage: false    # optional, true shows CPU and memory under each app
 
 The options can also be set in the card's visual editor. CPU is in % of the whole host.
 
-The card shows each app with **Show in app launcher** turned on (in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps and for services (store apps without a web UI, such as an MQTT broker; the panel marks them **Service**). Tap an app to open its web UI; an app without a web port opens its details.
+The card shows each app with **Show in app launcher** turned on (in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps and for background apps (store apps without a web UI, such as an MQTT broker; the panel marks them **Background**). Tap an app to open its web UI; an app without a web port opens its details.
 
 ## Actions
 

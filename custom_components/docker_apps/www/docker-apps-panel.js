@@ -200,8 +200,8 @@ const copyText = async (text, root) => {
 
 // an app without a web UI runs in the background: a service (a broker, a database)
 // (known only for store apps: another app may serve its UI on the host network)
-const serviceChip = () =>
-  `<span class="chip off" title="${esc(t("No web UI: it runs in the background"))}">${icon("cog-outline")}${t("Service")}</span>`;
+const backgroundChip = () =>
+  `<span class="chip off" title="${esc(t("No web UI: it runs in the background"))}">${icon("cog-outline")}${t("Background")}</span>`;
 
 // a warning for apps other apps require
 const requiredBy = (app) =>
@@ -821,7 +821,7 @@ class DockerAppsPanel extends HTMLElement {
           <div class="row">
             ${appIcon}
             <div class="grow">
-              <div class="name">${esc(app.name)}${app.store && !app.web ? ` ${serviceChip()}` : ""}</div>
+              <div class="name">${esc(app.name)}${app.store && !app.web ? ` ${backgroundChip()}` : ""}</div>
               <div class="muted ellipsis">${esc(version)}${this._state.apps.some((a) => a !== app && a.name === app.name) ? ` · <span class="mono" title="${t("Folder")}">${esc(app.key)}</span>` : ""}${app.source || app.source_removed ? ` · <span title="${t("Installed from")}">${esc(app.source || t("a removed repository"))}</span>` : ""}</div>
             </div>
             <span class="chip ${cls}">${icon(STATUS_ICONS[cls] || "circle-outline")}${esc(t(label))}</span>
@@ -899,7 +899,7 @@ class DockerAppsPanel extends HTMLElement {
     if (!store) return `<div class="empty">${t("Loading…")}</div>`;
     if (!store.repositories.length) {
       return `<div class="empty">${icon("store-outline")}<p>${t("No app store repositories yet.")}</p>
-        <p>${t("Add one in {link} › <b>Add app store repository</b>.", { link: `<a href="/config/integrations/integration/${DOMAIN}">${t("Settings › Devices &amp; services › Docker Apps")}</a>` })}</p></div>`;
+        <p>${t("Add one in {link} › <b>Add app store</b>.", { link: `<a href="/config/integrations/integration/${DOMAIN}">${t("Settings › Devices &amp; services › Docker Apps")}</a>` })}</p></div>`;
     }
     const filter = this._filter.toLowerCase();
     // a removed repository counts as "all"
@@ -950,7 +950,7 @@ class DockerAppsPanel extends HTMLElement {
     return `
       <div class="card"><div class="section">
         <div class="row">${appIcon}
-          <div class="grow"><div class="name">${esc(app.name)}${app.service ? ` ${serviceChip()}` : ""}</div>
+          <div class="grow"><div class="name">${esc(app.name)}${app.background ? ` ${backgroundChip()}` : ""}</div>
           <div class="muted ellipsis">${esc(app.version)} · ${esc(repo?.name || "")}</div>
           <div class="ellipsis"><code class="app-id" title="${t("App ID")}">${esc(app.app_id)}</code></div></div>
           ${action}
@@ -1439,7 +1439,7 @@ class DockerAppsPanel extends HTMLElement {
         <div class="about-head">
           ${appIcon}
           <div class="grow">
-            <div class="about-title">${esc(app.name)}${app.store && !app.web ? ` ${serviceChip()}` : ""}</div>
+            <div class="about-title">${esc(app.name)}${app.store && !app.web ? ` ${backgroundChip()}` : ""}</div>
             ${about.tagline ? `<div class="muted">${esc(about.tagline)}</div>` : ""}
             ${about.categories.length ? `<div class="tags">${about.categories.map((c) => `<span class="chip off">${esc(c)}</span>`).join("")}</div>` : ""}
           </div>

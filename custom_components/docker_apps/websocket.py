@@ -271,7 +271,7 @@ def ws_store(
                     "categories": a.categories,
                     "version": a.version,
                     # no web UI: runs in the background (a broker, a database)
-                    "service": not a.web_port,
+                    "background": not a.web_port,
                     "supported": a.supports(arch),
                     # one copy per app, from any repository
                     "installed": runtime.manager.installed_as(a, data),
