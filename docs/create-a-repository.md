@@ -91,7 +91,7 @@ CasaOS spelling (`en_US`, `de_DE`) works too.
 ## Test and publish
 
 1. Push to GitHub.
-1. **Settings > Devices & services > Docker Apps > Add app store repository**, format **Docker Apps**.
+1. **Settings > Devices & services > Docker Apps > Add app store**, format **Docker Apps**.
 1. Install from **Apps > App store**.
 
 A change to `compose.yaml` reaches users as an update; their `compose.override.yaml` and `.env` stay. A plain number `version` (`5`) must go up for that. Pin image tags, and never change `id` or rename services.
