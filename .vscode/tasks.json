@@ -53,7 +53,10 @@
       "detail": "copy the integration into the sandbox and restart Home Assistant",
       "type": "process",
       "command": "bash",
-      "args": ["scripts/sandbox.sh", "deploy"],
+      "args": [
+        "scripts/sandbox.sh",
+        "deploy"
+      ],
       "windows": {
         "command": "C:\\Program Files\\Git\\bin\\bash.exe"
       }

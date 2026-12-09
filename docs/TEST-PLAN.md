@@ -1,4 +1,6 @@
 <!-- cspell:words mosquitto whoami Uptime -->
+<!-- markdownlint-disable MD032 MD036 -->
+<!-- scenarios are bold lines with lists right under them -->
 # Regression test plan
 
 Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deploy`, `tunnel`), before a release.
@@ -105,7 +107,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Given another app uses the default web port
 * Then the next free port is filled in
 * When I type a taken port
-* Then Install is disabled and "Use <port>" is offered
+* Then Install is disabled and "Use `<port>`" is offered
 
 **Scenario: a fixed port is taken**
 * Given port 1883 is in use
