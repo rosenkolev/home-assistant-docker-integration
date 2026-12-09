@@ -1,3 +1,4 @@
+<!-- cspell:words rockchip -->
 # Docker Apps
 
 A Home Assistant integration that monitors, installs, updates and controls the apps on a Docker host, from app stores or from the user's own compose files.
