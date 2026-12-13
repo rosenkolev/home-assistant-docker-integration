@@ -2637,6 +2637,45 @@ class AppManager:
     def store_paths(self, app_key: str) -> tuple[str, str]:
         return f"{self.apps_root}/{app_key}", f"{self.data_root}/{app_key}"
 
+    async def async_move_repository(self, old_id: str, new_id: str) -> list[str]:
+        """The store repository moved to another address: the apps installed from it
+        are from the new one now (settings, backups and folder manifests), so they
+        keep their updates. Returns the app keys that moved."""
+        if old_id == new_id:
+            return []
+
+        moved = []
+        for key, settings in self.settings.items():
+            stores = [settings.store] + [h.get("store") for h in settings.history]
+            changed = False
+            for store in stores:
+                if isinstance(store, dict) and store.get("repo_id") == old_id:
+                    store["repo_id"] = new_id
+                    changed = True
+
+            if changed:
+                moved.append(key)
+
+        for key in moved:
+            path = f"{self.store_paths(key)[0]}/{META_DIR}/manifest.json"
+            try:
+                text = await self._read(path)
+                manifest = json.loads(text) if text else None
+            except (AppError, OSError, ValueError) as err:
+                _LOGGER.warning("Can't read the manifest of %s: %s", key, err)
+                continue
+
+            if isinstance(manifest, dict) and manifest.get("repo_id") == old_id:
+                manifest["repo_id"] = new_id
+                manifest["id"] = f"{new_id}.{manifest.get('app_id')}"
+                await self._write(path, json.dumps(manifest, indent=2))
+
+        if moved:
+            await self.async_save()
+            self._notify()
+
+        return moved
+
     async def async_install_store_app(
         self,
         store_app: StoreApp,

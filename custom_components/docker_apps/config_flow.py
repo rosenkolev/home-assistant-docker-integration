@@ -315,7 +315,8 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
         self, user_input: dict | None = None
     ) -> SubentryFlowResult:
         """Download the repositories again, now; repositories that didn't change
-        are skipped, so this stays quick."""
+        are skipped, so this stays quick. A new address (the repository moved or
+        was renamed) keeps the apps installed from it as its apps."""
         entry = self._get_entry()
         subentry = self._get_reconfigure_subentry()
         url = subentry.data[CONF_REPO_URL]
@@ -325,6 +326,10 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                 return self.async_abort(reason="not_loaded")
 
             runtime = entry.runtime_data
+            new_url = (user_input.get(CONF_REPO_URL) or url).strip().rstrip("/")
+            if new_url != url:
+                return await self._async_move(entry, subentry, url, new_url)
+
             await runtime.catalog.async_refresh()
             # store app updates show up after the check, without holding the form
             self.hass.async_create_task(runtime.updates.async_check_now())
@@ -342,11 +347,61 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                     entry, subentry, title=count_in_title(subentry.title, count)
                 )
 
+        return self._reconfigure_form(url, errors)
+
+    def _reconfigure_form(self, url: str, errors: dict) -> SubentryFlowResult:
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema({}),
+            data_schema=vol.Schema({vol.Optional(CONF_REPO_URL, default=url): str}),
             errors=errors,
             description_placeholders={"url": url, "error": self._error},
+        )
+
+    async def _async_move(self, entry, subentry, url: str, new_url: str):
+        """The repository is at a new address: download it from there, then the
+        installed apps of the old address become apps of the new one."""
+        if any(
+            s.data.get(CONF_REPO_URL) == new_url
+            for s in entry.subentries.values()
+            if s.subentry_id != subentry.subentry_id
+        ):
+            return self.async_abort(reason="already_configured")
+
+        kind = subentry.data[CONF_REPO_KIND]
+        old_name = subentry.data.get("name") or ""
+        name = KNOWN_REPOSITORIES.get(new_url, (None, default_name(new_url)))[1]
+        try:
+            apps, _, info = await async_fetch_repository(
+                async_get_clientsession(self.hass),
+                self.hass,
+                Repository(url=new_url, kind=kind, name=name),
+            )
+        except (CatalogError, OSError, TimeoutError, ValueError) as err:
+            self._error = str(err)
+            return self._reconfigure_form(new_url, {"base": "cannot_fetch"})
+
+        if not apps:
+            return self._reconfigure_form(new_url, {"base": "no_apps"})
+
+        # the name the store gives itself, as when it is added
+        if info:
+            name = info.text("name", self.hass.config.language)
+
+        # a title the user renamed keeps its name
+        title = count_in_title(subentry.title, len(apps))
+        if re.fullmatch(rf"{re.escape(old_name)} \(\d+ apps\)", subentry.title):
+            title = f"{name} ({len(apps)} apps)"
+
+        await entry.runtime_data.manager.async_move_repository(
+            repo_id_for(url), repo_id_for(new_url)
+        )
+        # the update listener loads the catalog of the new address
+        return self.async_update_and_abort(
+            entry,
+            subentry,
+            unique_id=new_url,
+            title=title,
+            data={**subentry.data, CONF_REPO_URL: new_url, "name": name},
         )
 
 
