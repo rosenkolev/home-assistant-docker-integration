@@ -3,12 +3,10 @@
 from types import SimpleNamespace
 
 import pytest
-
-from custom_components.docker_apps import app_entities
-from custom_components.docker_apps.entity import app_web
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
+from custom_components.docker_apps import app_entities
 from custom_components.docker_apps._access import PORT_ACCESS
 from custom_components.docker_apps._definition import (
     Command,
@@ -22,6 +20,7 @@ from custom_components.docker_apps.app_entities import (
     DeclaredSensor,
     is_on,
 )
+from custom_components.docker_apps.entity import app_web
 
 
 def app_http(store: dict | None, ports: list[str]) -> AppHttp:
@@ -47,6 +46,7 @@ def test__a_store_app_calls_its_own_and_allowed_ports_only():
     assert http.url(Command(path="/x", port=8780)) == "http://127.0.0.1:8780/x"
     with pytest.raises(HomeAssistantError, match="may not call port 2375"):
         http.url(Command(path="/x", port=2375))
+
     # the calls are HTTP over TCP: a UDP port of the app is not its own TCP port
     with pytest.raises(HomeAssistantError, match="may not call port 5353"):
         http.url(Command(path="/x", port=5353))
@@ -94,6 +94,7 @@ async def test__an_admin_entity_is_for_administrators(admin, user, allowed):
     else:
         with pytest.raises(Unauthorized):
             await button.async_press()
+
         assert sent == []
 
 

@@ -42,10 +42,14 @@ def app_web(runtime: DockerAppsRuntime, app: AppInfo) -> tuple[str, str, str] | 
     settings = runtime.manager.get(app.key)
     store = settings.store or {}
     target, scheme = store.get("web_target"), store.get("web_scheme")
-    if store and "web_target" not in store:
-        # installed before the web port was stored: take it from the catalog
-        if listed := runtime.catalog.apps.get(settings.store_app_id):
-            target, scheme = listed.web_target, listed.web_scheme
+    # installed before the web port was stored: take it from the catalog
+    if (
+        store
+        and "web_target" not in store
+        and (listed := runtime.catalog.apps.get(settings.store_app_id))
+    ):
+        target, scheme = listed.web_target, listed.web_scheme
+
     mappings = [
         mapping.removesuffix("/tcp").split(":", 1)
         for container in runtime.docker.data.app_containers(app.key)
@@ -59,8 +63,10 @@ def app_web(runtime: DockerAppsRuntime, app: AppInfo) -> tuple[str, str, str] | 
         port = port or store.get("web_port")
     else:
         port = next((host for host, _ in mappings), None)
+
     if not port:
         return None
+
     return str(port), store.get("web_path") or "/", scheme or "http"
 
 
@@ -74,10 +80,12 @@ def app_web_url(
     """
     if (web := app_web(entry.runtime_data, app)) is None:
         return None
+
     try:
         host = urlparse(get_url(hass, allow_external=False)).hostname
     except NoURLAvailableError:
         host = None
+
     return f"{web[2]}://{host or 'localhost'}:{web[0]}{web[1]}"
 
 
@@ -98,6 +106,7 @@ def app_device_info(
     )
     if host is not None:
         info["via_device_id"] = host.id
+
     return info
 
 
@@ -137,6 +146,7 @@ def async_update_app_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) 
         )
         if device is None:
             continue
+
         info = app_device_info(hass, entry, app)
         changes = {
             key: info.get(key)
@@ -145,6 +155,7 @@ def async_update_app_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) 
         }
         if changes:
             registry.async_update_device(device.id, **changes)
+
     # an app's web port can change, or its device was only just added
     async_link_mqtt_devices(hass, entry)
 
@@ -173,14 +184,17 @@ def async_link_mqtt_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         definition = runtime.manager.definitions.get(app.key)
         if definition is None or not definition.mqtt:
             continue
+
         web = app_web(runtime, app)
         device = registry.async_get_device_by_identifier(
             app_identifier(entry.entry_id, app.key), entry.entry_id
         )
         if web and device:
             by_port[int(web[0])] = device.id
+
     if not by_port:
         return
+
     for mqtt_entry in hass.config_entries.async_entries("mqtt"):
         for device in dr.async_entries_for_config_entry(registry, mqtt_entry.entry_id):
             if device.via_device_id is None and (
@@ -197,6 +211,7 @@ def connected_devices(registry: dr.DeviceRegistry) -> dict[str, list[str]]:
         device = registry.async_get(item) if isinstance(item, str) else item
         if device and device.via_device_id:
             children.setdefault(device.via_device_id, []).append(device.id)
+
     return children
 
 
@@ -205,6 +220,7 @@ def device_tree(children: dict[str, list[str]], device_id: str) -> list[str]:
     found = [device_id]
     for current in found:
         found.extend(c for c in children.get(current, ()) if c not in found)
+
     return found
 
 
@@ -257,12 +273,14 @@ class AppEntity(CoordinatorEntity):
             user = await self.hass.auth.async_get_user(context.user_id)
             if user is None or not user.is_admin:
                 raise Unauthorized(context=context)
+
         try:
             await self.runtime.manager.async_app_action(
                 self.app_key, self.docker_data, action
             )
         except (AppError, DockerError) as err:
             raise HomeAssistantError(str(err)) from err
+
         await self.runtime.docker.async_refresh()
 
 

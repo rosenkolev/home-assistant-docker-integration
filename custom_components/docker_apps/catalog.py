@@ -58,21 +58,27 @@ async def async_fetch_repository(
         async with session.get(download, headers=headers, timeout=TIMEOUT) as resp:
             if resp.status == 404 and download != urls[-1]:
                 continue  # try the next download
+
             if resp.status == 304:
                 return None, etag, None
+
             if resp.status == 404:
                 raise CatalogError(
                     f"{repository.url} was not found: removed, renamed or made private"
                 )
+
             if resp.status >= 400:
                 raise CatalogError(f"{download}: HTTP {resp.status}")
+
             raw = bytearray()
             async for chunk in resp.content.iter_chunked(1024 * 1024):
                 raw += chunk
                 if len(raw) > MAX_ARCHIVE:
                     raise CatalogError(f"{download}: archive too big")
+
             new_etag = resp.headers.get("ETag")
             break
+
     try:
         apps, info = await hass.async_add_executor_job(
             read_archive,
@@ -85,6 +91,7 @@ async def async_fetch_repository(
         raise CatalogError(f"{repository.url}: {err}") from err
     except (EOFError, tarfile.TarError, zipfile.BadZipFile) as err:
         raise CatalogError(f"{download}: broken archive: {err}") from err
+
     return apps, new_etag, info
 
 
@@ -120,24 +127,29 @@ class Catalog:
         data = await self._store.async_load() or {}
         if data.get("format") != CATALOG_FORMAT:
             data = {}
+
         for repo_id, cached in (data.get("repositories") or {}).items():
             if repo_id not in self.repositories:
                 continue
+
             if cached.get("kind") != self.repositories[repo_id].kind:
                 # read as another format before (removed and added again): its
                 # ETag would keep the apps of that format
                 continue
+
             self._etags[repo_id] = cached.get("etag")
             if cached.get("info"):
                 try:
                     self.info[repo_id] = StoreInfo.from_dict(cached["info"])
                 except TypeError:
                     pass
+
             for raw in cached.get("apps") or []:
                 try:
                     app = StoreApp.from_dict(raw)
                 except TypeError:
                     continue
+
                 self.apps[app.id] = app
 
     async def _async_save(self) -> None:
@@ -151,6 +163,7 @@ class Catalog:
                     a.as_dict() for a in self.apps.values() if a.repo_id == repo_id
                 ],
             }
+
         await self._store.async_save(
             {"format": CATALOG_FORMAT, "repositories": repositories}
         )
@@ -166,18 +179,22 @@ class Catalog:
                 _LOGGER.warning("Repository %s failed: %s", repository.url, err)
                 self.errors[repo_id] = str(err)
                 continue
+
             self.errors.pop(repo_id, None)
             if apps is None:
                 continue
+
             self.apps = {k: v for k, v in self.apps.items() if v.repo_id != repo_id}
             self.apps.update({a.id: a for a in apps})
             if info:
                 self.info[repo_id] = info
             else:
                 self.info.pop(repo_id, None)
+
             self._etags[repo_id] = new_etag
             changed = True
             _LOGGER.debug("Repository %s: %s apps", repository.url, len(apps))
+
         if changed:
             await self._async_save()
 
@@ -185,10 +202,12 @@ class Catalog:
         """The name a repository gives itself, else the one it was added with."""
         if info := self.info.get(repo_id):
             return info.text("name", language)
+
         repository = self.repositories.get(repo_id)
         return repository.name if repository else None
 
     def get(self, app_id: str) -> StoreApp:
         if app := self.apps.get(app_id):
             return app
+
         raise CatalogError(f"app {app_id} not found")

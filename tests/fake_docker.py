@@ -76,6 +76,7 @@ class FakeDocker:
                 all_labels["com.docker.compose.project.config_files"] = (
                     f"{working_dir}/compose.yaml"
                 )
+
         cid = new_id()
         self.containers[cid] = {
             "Id": cid,
@@ -126,6 +127,7 @@ class FakeDocker:
         for cid, c in self.containers.items():
             if cid == id or cid.startswith(id) or c["Names"][0] == f"/{id}":
                 return c
+
         raise DockerError(404, f"No such container: {id}")
 
     async def async_container_inspect(self, id: str) -> dict:
@@ -179,13 +181,16 @@ class FakeDocker:
                 raise DockerError(
                     409, f"Conflict. The container name /{name} is already in use"
                 )
+
         for option in config.get("HostConfig", {}).get("SecurityOpt") or []:
             # like the engine: CLI-only and unknown options are refused
             if option.startswith(("systempaths", "label=invalid")):
                 raise DockerError(500, f'invalid --security-opt 2: "{option}"')
+
         image = config["Image"]
         if image not in self.images:
             raise DockerError(404, f"No such image: {image}")
+
         cid = new_id()
         ports = []
         for key, bindings in (
@@ -201,6 +206,7 @@ class FakeDocker:
                             "Type": proto,
                         }
                     )
+
         host = config.get("HostConfig", {})
         # like the container list: binds, anonymous volumes and long-syntax mounts
         mounts = [
@@ -249,15 +255,18 @@ class FakeDocker:
     async def async_image_inspect(self, name: str) -> dict | None:
         if name in self.images:
             return self.images[name]
+
         for image in self.images.values():
             if image["Id"] == name:
                 return image
+
         return None
 
     async def async_image_pull(self, image: str):
         self.calls.append(("pull", image))
         if image not in self.images:
             self.add_image(image)
+
         yield {"status": "Downloaded"}
 
     async def async_images(self) -> list[dict]:
@@ -279,6 +288,7 @@ class FakeDocker:
         self.calls.append(("volume_remove", name))
         if (self.volumes.get(name) or {}).get("InUse"):
             raise DockerError(409, f"remove {name}: volume is in use")
+
         self.volumes.pop(name, None)
 
     async def async_networks(self) -> list[dict]:

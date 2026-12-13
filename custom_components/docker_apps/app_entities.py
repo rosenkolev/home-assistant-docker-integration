@@ -78,14 +78,17 @@ def is_on(value: Any) -> bool | None:
     """True for true, a number other than 0, or a text other than off/false/0."""
     if value is None:
         return None
+
     if isinstance(value, str):
         return value.strip().lower() not in FALSE_TEXTS
+
     return bool(value)
 
 
 def as_text(value: Any) -> str | None:
     if value is None:
         return None
+
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text[:MAX_STATE]
 
@@ -95,14 +98,17 @@ def as_timestamp(value: Any) -> datetime | None:
     it with a time zone; one without is taken as UTC."""
     if isinstance(value, bool):
         return None
+
     if isinstance(value, (int, float)):
         try:
             return dt_util.utc_from_timestamp(value)
         except (OverflowError, OSError, ValueError):
             return None
+
     parsed = dt_util.parse_datetime(str(value))
     if parsed is not None and parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt_util.UTC)
+
     return parsed
 
 
@@ -118,14 +124,17 @@ def check_entity(entity: EntityDefinition) -> str | None:
                 SensorStateClass(entity.state_class)
         except ValueError as err:
             return str(err)
+
         units = DEVICE_CLASS_UNITS.get(device_class) if device_class else None
         if units is not None and entity.unit not in units:
             return f"unit {entity.unit} doesn't fit device class {entity.device_class}"
+
     if entity.platform == "binary_sensor" and entity.device_class:
         try:
             BinarySensorDeviceClass(entity.device_class)
         except ValueError as err:
             return str(err)
+
     return None
 
 
@@ -160,6 +169,7 @@ class AppHttp:
         store = self.runtime.manager.get(self.app_key).store
         if not store:
             return None
+
         own = {
             int(host)
             for c in self.runtime.docker.data.app_containers(self.app_key)
@@ -177,6 +187,7 @@ class AppHttp:
         port = command.port or (http.port if http else None) or (web and int(web[0]))
         if not port:
             raise HomeAssistantError(f"{self.app_key} has no port to call")
+
         allowed = self.allowed_ports()
         if allowed is not None and port not in allowed:
             # the app doesn't publish it and the user didn't allow it on install
@@ -184,6 +195,7 @@ class AppHttp:
                 f"{self.app_key} may not call port {port}: allow it with the app's "
                 "host access (install or update)"
             )
+
         return f"http://{docker_host(self.runtime)}:{port}{command.path}"
 
     async def async_request(self, command: Command, value: Any = None) -> Any:
@@ -207,8 +219,10 @@ class AppHttp:
                     raise HomeAssistantError(
                         f"{self.app_key} answered {resp.status} to {command.path}"
                     )
+
                 if resp.content_length and resp.content_length > MAX_RESPONSE:
                     raise HomeAssistantError(f"{self.app_key}: answer too big")
+
                 raw = b""
                 # read() returns what has arrived so far: read to the end, at most
                 # MAX_RESPONSE
@@ -218,8 +232,10 @@ class AppHttp:
                         break
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(f"{self.app_key} doesn't answer: {err}") from err
+
         if len(raw) > MAX_RESPONSE:
             raise HomeAssistantError(f"{self.app_key}: answer too big")
+
         try:
             return json.loads(raw.decode("utf-8", "replace")) if raw else None
         except ValueError:
@@ -229,6 +245,7 @@ class AppHttp:
         if not self.running():
             # a stopped app is no error: its entities are unavailable meanwhile
             return None
+
         try:
             return await self.async_request(
                 Command(path=self.definition.http.poll, method="GET")
@@ -239,6 +256,7 @@ class AppHttp:
     async def async_command(self, command: Command, value: Any = None) -> None:
         if not self.running():
             raise HomeAssistantError(f"{self.app_key} is stopped")
+
         await self.async_request(command, value)
         if self.coordinator:
             # at once: a debounced refresh would show the old value for 10s
@@ -253,6 +271,7 @@ class AppHttp:
             await asyncio.sleep(delay)
             if self.coordinator is None or not self.running():
                 return
+
             await self.coordinator.async_refresh()
             if self.coordinator.last_update_success:
                 return
@@ -264,6 +283,7 @@ class AppHttp:
         if not (http and http.poll):
             self.coordinator = None
             return
+
         interval = timedelta(seconds=http.interval)
         if self.coordinator is None:
             self.coordinator = DataUpdateCoordinator(
@@ -285,13 +305,16 @@ def docker_host(runtime) -> str:
     if inspect:
         if (inspect.get("HostConfig") or {}).get("NetworkMode") == "host":
             return "127.0.0.1"
+
         networks = (inspect.get("NetworkSettings") or {}).get("Networks") or {}
         for network in networks.values():
             if gateway := (network or {}).get("Gateway"):
                 return gateway
+
     url = getattr(runtime.client, "url", "") or ""
     if url.startswith(("tcp://", "http://", "https://")):
         return urlparse(url.replace("tcp://", "http://", 1)).hostname or "127.0.0.1"
+
     return "127.0.0.1"
 
 
@@ -323,6 +346,7 @@ class AppEntities:
                 self.entry.async_create_background_task(
                     self.hass, http.async_poll_after_start(), f"{DOMAIN} poll"
                 )
+
             http.was_running = running
 
     @callback
@@ -337,18 +361,22 @@ class AppEntities:
             http = self.apps.get(app_key)
             if definition.entities and http is None:
                 http = self.apps[app_key] = AppHttp(self.hass, self.entry, app_key)
+
             if http is None:
                 continue
+
             had_poll = http.coordinator is not None
             http.configure(definition)
             if http.coordinator is not None and not had_poll:
                 self.entry.async_create_background_task(
                     self.hass, http.coordinator.async_refresh(), f"{DOMAIN} poll"
                 )
+
             for key, entity in definition.entities.items():
                 declared[unique_id(self.entry.entry_id, app_key, key)] = entity.platform
                 if runtime.read_only and Platform(entity.platform) in COMMAND_PLATFORMS:
                     continue
+
                 if problem := check_entity(entity):
                     # once, not on every sync
                     if (app_key, key, problem) not in self._warned:
@@ -356,8 +384,11 @@ class AppEntities:
                         _LOGGER.warning(
                             "%s: entity %s left out: %s", app_key, key, problem
                         )
+
                     continue
+
                 wanted[unique_id(self.entry.entry_id, app_key, key)] = (app_key, entity)
+
         for app_key in set(self.apps) - set(runtime.manager.definitions):
             self.apps.pop(app_key)
 
@@ -374,13 +405,16 @@ class AppEntities:
             new = wanted.get(uid, (None, None))[1]
             if new == old:
                 continue
+
             if new is not None and new.platform == old.platform:
                 # the same entity, with a new name, unit or command
                 entity.apply(new)
                 self._added[uid] = (app_key, new, entity)
                 if entity.hass is not None:
                     entity.async_write_ha_state()
+
                 continue
+
             self._added.pop(uid)
             # handed to Home Assistant but not added yet: it removes itself then
             entity.dropped = True
@@ -394,6 +428,7 @@ class AppEntities:
                 # names and areas, for when it comes back. A removed app's device
                 # goes with its entities.
                 self.hass.async_create_task(entity.async_remove())
+
         self._remove_orphans(registry, declared, known)
 
         new: dict[Platform, list[Entity]] = {}
@@ -401,9 +436,11 @@ class AppEntities:
             platform = Platform(entity_def.platform)
             if uid in self._added or platform not in self._adders:
                 continue
+
             entity = ENTITY_CLASSES[platform](self.apps[app_key], entity_def, uid)
             self._added[uid] = (app_key, entity_def, entity)
             new.setdefault(platform, []).append(entity)
+
         for platform, entities in new.items():
             self._adders[platform](entities)
 
@@ -416,6 +453,7 @@ class AppEntities:
         its entities."""
         if len(self._adders) < len(ENTITY_CLASSES):
             return  # not every platform is set up yet
+
         prefixes = tuple(unique_id(self.entry.entry_id, app, "") for app in apps)
         for entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
             # the integration's own entities have translation keys
@@ -439,6 +477,7 @@ class DeclaredEntity(Entity):
         app = http.runtime.docker.data.apps.get(http.app_key)
         if app is not None:
             self._attr_device_info = app_device_info(http.hass, http.entry, app)
+
         self.apply(entity)
 
     def apply(self, entity: EntityDefinition) -> None:
@@ -452,6 +491,7 @@ class DeclaredEntity(Entity):
         if self.dropped:
             self.hass.async_create_task(self.async_remove())
             return
+
         # available follows the app: it starts and stops with Docker events
         self.async_on_remove(
             self.http.runtime.docker.async_add_listener(self.async_write_ha_state)
@@ -470,12 +510,14 @@ class DeclaredEntity(Entity):
             user = await self.hass.auth.async_get_user(context.user_id)
             if user is None or not user.is_admin:
                 raise Unauthorized(context=context)
+
         await self.http.async_command(command, value)
 
     def _value(self) -> Any:
         coordinator = self.http.coordinator
         if coordinator is None or coordinator.data is None:
             return None
+
         return value_at(coordinator.data, self.entity_def.value)
 
 
@@ -505,10 +547,13 @@ class DeclaredSensor(PolledEntity, SensorEntity):
         value = self._value()
         if value is None:
             return None
+
         if self.device_class == SensorDeviceClass.TIMESTAMP:
             return as_timestamp(value)
+
         if self.device_class == SensorDeviceClass.DATE:
             return dt_util.parse_date(str(value)[:10])
+
         if self.device_class not in NON_NUMERIC_DEVICE_CLASSES and (
             self.device_class or self.state_class or self.native_unit_of_measurement
         ):
@@ -517,6 +562,7 @@ class DeclaredSensor(PolledEntity, SensorEntity):
                 return float(value)
             except (TypeError, ValueError):
                 return None
+
         return as_text(value)
 
 

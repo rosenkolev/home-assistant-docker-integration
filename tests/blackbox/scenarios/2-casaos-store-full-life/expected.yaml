@@ -1,0 +1,86 @@
+- step: install v1 notes
+  dialog:
+    web_port: 8097
+    requested_web_port: 8097
+    ports:
+    - 8097
+  containers:
+    notes-notes-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8097:80/tcp
+      mounts:
+      - /srv/data/notes/config:/config:rw
+      restart: unless-stopped
+  files:
+    apps/notes/.env:
+      AppID: notes
+      PGID: '1000'
+      PUID: '1000'
+      TZ: Europe/Sofia
+    apps/notes/compose.override.yaml:
+      services: {}
+    apps/notes/compose.yaml:
+      name: notes
+      services:
+        notes:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - target: 80
+            published: '8097'
+            protocol: tcp
+          volumes:
+          - type: bind
+            source: /srv/data/notes/config
+            target: /config
+  history: {}
+- step: check v2 notes
+  update:
+    available: true
+    installed: 1.10.0
+    latest: 1.10.1
+    changes:
+    - 'notes: v1.10.0 -> v1.10.1'
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: update v2 notes
+  containers:
+    notes-notes-1:
+      image: traefik/whoami:v1.10.1
+      state: running
+      ports:
+      - 8097:80/tcp
+      mounts:
+      - /srv/data/notes/config:/config:rw
+      restart: unless-stopped
+  files:
+    apps/notes/.env: unchanged
+    apps/notes/compose.override.yaml: unchanged
+    apps/notes/compose.yaml:
+      name: notes
+      services:
+        notes:
+          image: traefik/whoami:v1.10.1
+          restart: unless-stopped
+          ports:
+          - target: 80
+            published: '8097'
+            protocol: tcp
+          volumes:
+          - type: bind
+            source: /srv/data/notes/config
+            target: /config
+  history:
+    notes:
+    - 1.10.0
+- step: check v2 notes
+  update:
+    available: false
+    installed: 1.10.1
+    latest: 1.10.1
+  containers: unchanged
+  files: unchanged
+  history: unchanged

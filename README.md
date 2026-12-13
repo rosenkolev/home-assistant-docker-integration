@@ -15,7 +15,7 @@ Manage your Docker apps from Home Assistant, like the Apps page of Home Assistan
 
 * **Apps panel:** every app (compose project) with status, health, CPU, memory and uptime. Start, stop, restart, open and remove apps.
 * **Logs on demand:** live logs per container, only while you look at them.
-* **Updates:** in **Settings > Updates**. A multi-container app (Immich, ...) is updated as **one package**, with automatic rollback if it doesn't come up healthy. Databases are not updated by surprise.
+* **Updates:** in **Settings > Updates** or the panel, with the app's release notes. A multi-container app (Immich, ...) is updated as **one package**: its compose files and `.env` are backed up, new images are pulled, and only changed containers are recreated. If they aren't healthy within 5 minutes, the backup is restored. Your `compose.override.yaml` and settings stay. Databases are not updated by surprise.
 * **App store:** install apps from **CasaOS**, **Runtipi** and **Docker Apps** repositories, in your language when the store has it. Secrets are generated for you, and a free web port is picked when the default one is taken.
 * **Optional services and dependencies:** turn an app's optional services on or off; apps start the apps they need first.
 * **App entities:** apps can declare sensors, switches, buttons and numbers from their own API, and get Home Assistant's MQTT broker on install. Their MQTT devices show as connected via the app's device.

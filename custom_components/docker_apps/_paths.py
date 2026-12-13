@@ -26,6 +26,7 @@ class PathMap:
     def from_inspect(cls, inspect: dict | None) -> PathMap:
         if inspect is None:
             return cls(None)
+
         return cls(
             [
                 (m["Source"].rstrip("/") or "/", m["Destination"].rstrip("/") or "/")
@@ -38,13 +39,16 @@ class PathMap:
         """Return the local path of a host path, or None when not mounted."""
         if not self.in_container:
             return host_path
+
         path = PurePosixPath(host_path)
         for source, destination in self.mounts:
             try:
                 rest = path.relative_to(source)
             except ValueError:
                 continue
+
             return str(PurePosixPath(destination) / rest)
+
         return None
 
     def as_list(self) -> list[list[str]] | None:
@@ -74,10 +78,12 @@ def set_owner(path: str, owner: Owner | None) -> bool:
     root, or Windows)."""
     if owner is None or not hasattr(os, "chown"):
         return False
+
     try:
         os.chown(path, *owner)
     except OSError:
         return False
+
     return True
 
 
@@ -90,7 +96,9 @@ def make_folders(folder: str, owner: Owner | None = None) -> None:
         parent = os.path.dirname(folder)
         if parent == folder:
             break
+
         folder = parent
+
     for path in reversed(missing):
         os.makedirs(path, exist_ok=True)
         if set_owner(path, owner):
@@ -115,11 +123,13 @@ def write_text(
         file.write(content)
         file.flush()
         os.fsync(file.fileno())
+
     owned = set_owner(tmp, owner)
     if private:
         os.chmod(tmp, 0o660 if owned else 0o600)
     else:
         os.chmod(tmp, 0o664 if owned else 0o644)
+
     _replace(tmp, path)
     sync_folder(folder)
 
@@ -134,6 +144,7 @@ def _replace(tmp: str, path: str) -> None:
         except PermissionError:
             if os.name != "nt" or attempt == 9:
                 raise
+
             time.sleep(0.05)
 
 
@@ -141,6 +152,7 @@ def sync_folder(folder: str) -> None:
     """Put a rename in the folder on disk (Linux; Windows can't open folders)."""
     if os.name == "nt":
         return
+
     fd = os.open(folder or ".", os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -152,6 +164,7 @@ def copy_file(source: str, target: str, owner: Owner | None = None) -> bool:
     content = read_text(source)
     if content is None:
         return False
+
     write_text(target, content, private=is_private(source), owner=owner)
     return True
 

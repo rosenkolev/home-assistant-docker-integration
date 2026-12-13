@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ._compose import untag, load_yaml
+from ._compose import load_yaml, untag
 
 # one variable in a tag, with optional fixed text around it: `${VERSION:-release}-rknn`
 _VAR = re.compile(
@@ -46,6 +46,7 @@ def find_image(files: dict[str, str], service: str) -> tuple[str, str] | None:
         image = parse_services(files[name]).get(service, {}).get("image")
         if image:
             return name, str(image)
+
     return None
 
 
@@ -56,6 +57,7 @@ def split_raw_image(raw: str) -> tuple[str, str | None]:
     if ":" in last:
         name, tag = last.split(":", 1)
         return (f"{head}/{name}" if head else name), tag
+
     return raw, None
 
 
@@ -70,6 +72,7 @@ def replace_image_line(text: str, service: str, old: str, new: str) -> str:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+
         indent = len(line) - len(line.lstrip(" "))
         key = stripped.split(":", 1)[0].strip("'\"")
 
@@ -78,11 +81,13 @@ def replace_image_line(text: str, service: str, old: str, new: str) -> str:
             service_indent = None
             in_service = False
             continue
+
         if not in_services:
             continue
 
         if service_indent is None:
             service_indent = indent
+
         if indent == service_indent:
             in_service = key == service
             continue
@@ -112,8 +117,10 @@ def set_env_value(text: str, name: str, value: str) -> str:
             quote = match[2][:1] if match[2][:1] in "'\"" else ""
             lines[index] = f"{match[1]}{quote}{value}{quote}\n"
             return "".join(lines)
+
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
+
     lines.append(f"{name}={value}\n")
     return "".join(lines)
 
@@ -129,9 +136,11 @@ def update_service_tag(
     if not _TAG.fullmatch(new_tag):
         # written into a line of the file: a line break or quote would break it
         raise ValueError(f"'{new_tag}' is not an image tag")
+
     found = find_image(files, service)
     if found is None:
         raise ValueError(f"service '{service}' has no image in the compose files")
+
     file, raw = found
     repository, tag = split_raw_image(raw)
 
@@ -139,11 +148,13 @@ def update_service_tag(
         name = var["braced"] or var["plain"]
         if env_file is None:
             raise ValueError(f"'{raw}' uses ${name} but there is no .env file")
+
         pre, post = var["pre"], var["post"]
         if not (new_tag.startswith(pre) and new_tag.endswith(post)) or len(
             new_tag
         ) <= len(pre) + len(post):
             raise ValueError(f"tag {new_tag} doesn't fit '{tag}'")
+
         value = new_tag[len(pre) : len(new_tag) - len(post)]
         return ImageEdit(
             file=file,

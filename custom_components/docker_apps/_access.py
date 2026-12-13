@@ -33,16 +33,20 @@ def published(compose: dict) -> set[int]:
     for service in (compose.get("services") or {}).values():
         if not isinstance(service, dict):
             continue
+
         try:
             bindings = parse_ports(_list(service.get("ports")))[1]
         except (KeyError, ValueError, TypeError):
             continue
+
         for key, binding in bindings.items():
             if not key.endswith("/tcp"):
                 continue
+
             ports.update(
                 int(b["HostPort"]) for b in binding if str(b["HostPort"]).isdigit()
             )
+
     return ports
 
 
@@ -52,6 +56,7 @@ def _definition_access(found: set[str], compose: dict) -> None:
     definition = parse_definition(compose)
     for port in sorted(definition.ports() - published(compose)):
         found.add(PORT_ACCESS.format(port=port))
+
     if definition.mqtt:
         found.add(MQTT_ACCESS)
 
@@ -74,6 +79,7 @@ def _inside(path: str, folder: str) -> bool:
 def _list(value) -> list:
     if value is None:
         return []
+
     return value if isinstance(value, list) else [value]
 
 
@@ -99,11 +105,13 @@ def _volumes(found: set[str], compose: dict, app_dir: str, data_root: str) -> No
     for key, spec in (compose.get("volumes") or {}).items():
         if not isinstance(spec, dict):
             continue
+
         name = str(spec.get("name") or "")
         if spec.get("external"):
             found.add(f"Existing volume {name or key}")
         elif name and not (project and name.startswith(f"{project}_")):
             found.add(f"Existing volume {name}")
+
         driver = str(spec.get("driver") or "local")
         options = spec.get("driver_opts") or {}
         if driver != "local":
@@ -133,8 +141,10 @@ def host_access(compose: dict, app_dir: str, data_root: str) -> list[str]:
     for service in services.values():
         if not isinstance(service, dict):
             continue
+
         if service.get("privileged"):
             found.add("Privileged mode (all devices, can leave the container)")
+
         for key, words in (
             ("network_mode", "Host network"),
             ("pid", "Host processes"),
@@ -145,6 +155,7 @@ def host_access(compose: dict, app_dir: str, data_root: str) -> list[str]:
         ):
             if service.get(key) == "host":
                 found.add(words)
+
         for key, words in (
             ("network_mode", "network"),
             ("pid", "processes"),
@@ -153,37 +164,48 @@ def host_access(compose: dict, app_dir: str, data_root: str) -> list[str]:
             value = str(service.get(key) or "")
             if value.startswith("container:"):
                 found.add(f"The {words} of container {value.split(':', 1)[1]}")
+
         for entry in _list(service.get("volumes_from")):
             text = str(entry)
             if text.startswith("container:"):
                 found.add(f"The files of container {text.split(':')[1]}")
             elif text.split(":")[0] not in services:
                 found.add(f"The files of container {text.split(':')[0]}")
+
         for cap in _list(service.get("cap_add")):
             found.add(f"Capability {str(cap).upper().removeprefix('CAP_')}")
+
         for option in _list(service.get("security_opt")):
             if str(option).replace(" ", "") in UNCONFINED:
                 found.add(f"Security profile off ({option})")
+
         for device in _list(service.get("devices")):
             source = device.get("source") if isinstance(device, dict) else device
             found.add(f"Device {str(source).split(':')[0]}")
+
         if service.get("device_cgroup_rules"):
             found.add("Device rules (device_cgroup_rules)")
+
         reservations = ((service.get("deploy") or {}).get("resources") or {}).get(
             "reservations"
         ) or {}
         if service.get("gpus") or reservations.get("devices"):
             found.add("GPU")
+
         for volume in _list(service.get("volumes")):
             if isinstance(volume, dict):
                 if volume.get("type", "volume") != "bind":
                     continue
+
                 source = str(volume.get("source") or "")
             else:
                 source = split_volume(volume)[0] or ""
+
             if not source or not is_bind_source(source):
                 continue
+
             _host_path(found, source, app_dir, data_root)
+
     return sorted(found)
 
 
@@ -193,6 +215,7 @@ def check_store_files(compose: dict, app_dir: str) -> None:
     for name, service in (compose.get("services") or {}).items():
         if not isinstance(service, dict):
             continue
+
         files = [
             entry.get("path") if isinstance(entry, dict) else entry
             for entry in _list(service.get("env_file"))
@@ -200,6 +223,7 @@ def check_store_files(compose: dict, app_dir: str) -> None:
         extends = service.get("extends")
         if isinstance(extends, dict) and extends.get("file"):
             files.append(extends["file"])
+
         for file in files:
             path = posixpath.normpath(posixpath.join(app_dir, str(file or "")))
             if not _inside(path, app_dir):

@@ -60,8 +60,9 @@ x-docker-apps:
   tagline: A modern wiki
   icon: https://example.com/wiki.png
   category: Productivity
-  version: "2.5.300"
-  main: wiki            # service with the web UI, its image tag is the version
+  version: "2.5.300"    # shown to users; else the main service's image tag
+  revision: 1           # goes up with each change of this file
+  main: wiki            # service with the web UI
   port: "3080"          # default of ${APP_PORT}
   variables:
     - key: DB_PASSWORD
@@ -72,7 +73,7 @@ x-docker-apps:
 * `${APP_DATA_DIR}`: the app's data folder. Keep all data under it.
 * `${APP_PORT}`: the web port the user picked.
 * `variables`: asked on install, written to `.env`. Types: `text`, `password`, `email`, `number`, `url`, `ip`, `fqdn`, `fqdnip`, `boolean`, `random`.
-* Other info keys: `id`, `description`, `tips`, `release_notes`, `author`, `website`, `source`, `architectures`, `path`, `scheme`.
+* Other info keys: `id`, `description`, `tips`, `release_notes`, `release_url`, `author`, `website`, `source`, `architectures`, `path`, `scheme`.
 * Entities, `requires`, `mqtt` and optional services: see [the reference](REFERENCE.md#the-x-docker-apps-block).
 
 ## Languages
@@ -94,4 +95,23 @@ CasaOS spelling (`en_US`, `de_DE`) works too.
 1. **Settings > Devices & services > Docker Apps > Add app store**, format **Docker Apps**.
 1. Install from **Apps > App store**.
 
-A change to `compose.yaml` reaches users as an update; their `compose.override.yaml` and `.env` stay. A plain number `version` (`5`) must go up for that. Pin image tags, and never change `id` or rename services.
+A change to `compose.yaml` reaches users as an update when `revision` goes up; their `compose.override.yaml` and `.env` stay. Users see `version`, and which services get a new image. An older `version` is never offered. Without `revision`, a plain number `version` (`5`) numbers the packages, and without either every change of the file is an update. Pin image tags, change images that must match (a server and its workers) together, and never change `id` or rename services.
+
+## Release notes
+
+The update dialog shows what's new:
+
+* `release_notes` in `x-docker-apps`, else
+* `CHANGELOG.md` next to the app's compose file: the sections after the installed version, up to the new one. A heading names the version, and a new package of the same version adds its `revision`:
+
+  ```markdown
+  ## 3.1.0 (package 2)
+  - The default country is now US. Installs that set one keep it.
+
+  ## 3.1.0
+  - First version
+  ```
+
+* and a link to `release_url` in `x-docker-apps`, when it is set.
+
+Notes that can't be read are left out; the update is the same without them.

@@ -121,10 +121,12 @@ async def async_wait_up(client: DockerClient, name: str) -> str | None:
         if state.get("Running") and not state.get("Restarting"):
             if since is None or since[0] != state.get("StartedAt"):
                 since = (state.get("StartedAt"), loop.time())
+
             if loop.time() - since[1] >= UP_STABLE:
                 return None
         else:
             since = None
+
         policy = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
         why = (
             f"state {state.get('Status', 'unknown')}, exit code "
@@ -132,8 +134,10 @@ async def async_wait_up(client: DockerClient, name: str) -> str | None:
         )
         if state.get("Status") in ("exited", "dead") and policy in (None, "", "no"):
             return why
+
         if loop.time() > deadline:
             return f"it did not stay up for {UP_STABLE} seconds: {why}"
+
         await asyncio.sleep(POLL)
 
 
@@ -143,11 +147,13 @@ def restore_backup(
     """Put back the compose files of the backup; False when there is none."""
     if not backup:
         return False
+
     for path in backup["files"]:
         source = paths.to_local(f"{backup['dir']}/{PurePosixPath(path).name}")
         target = paths.to_local(path)
         if source and target:
             copy_file(source, target, tuple(owner) if owner else None)
+
     return True
 
 
@@ -175,6 +181,7 @@ async def _async_run(job: dict) -> dict:
             missing = [f for f, text in files.items() if text is None]
             if missing:
                 raise ComposeError(f"compose files not found: {missing}")
+
             env_text = read(job["env_file"]) if job.get("env_file") else None
             model = load_model(
                 job["project"],
@@ -192,9 +199,11 @@ async def _async_run(job: dict) -> dict:
             error = await async_wait_up(client, name)
         except Exception as err:  # noqa: BLE001
             error = str(err) or type(err).__name__
+
         if error is None:
             for old in kept.values():
                 await engine.async_remove(old)
+
             return result | {"status": "updated"}
 
         result |= {"status": "failed", "error": error}  # the old one never stopped
@@ -207,12 +216,14 @@ async def _async_run(job: dict) -> dict:
                 result["error"] += (
                     f"; starting the previous container failed too: {undo}"
                 )
+
         try:
             result["files_restored"] = restore_backup(
                 job.get("backup"), paths, job.get("owner")
             )
         except OSError as err:
             result["error"] += f"; the compose files were not put back: {err}"
+
         return result
     finally:
         await client.async_close()
@@ -229,6 +240,7 @@ async def _async_put_back(
         except DockerError as err:
             if err.status != 404:
                 raise
+
     await client.async_container_rename(old, name)
     await client.async_container_action(old, "start")
 
@@ -241,6 +253,7 @@ def main() -> int:
         write_text(RESULT_FILE, json.dumps(result))
     except OSError as err:
         print(f"Self-update result not written: {err}", file=sys.stderr)
+
     return 0 if result["status"] == "updated" else 1
 
 

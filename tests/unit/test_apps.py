@@ -9,12 +9,15 @@ import pytest
 
 from custom_components.docker_apps import apps as apps_module
 from custom_components.docker_apps._compose import load_model
+from custom_components.docker_apps._docker_client import DockerError
 from custom_components.docker_apps._models import LABEL_PROJECT
 from custom_components.docker_apps._registry import RegistryError
-from custom_components.docker_apps._docker_client import DockerError
+from custom_components.docker_apps._store import KIND_DOCKER_APPS, StoreApp
 from custom_components.docker_apps.apps import (
     AppError,
     AppManager,
+    AppUpdate,
+    ServiceUpdate,
     UpdateKeptError,
     own_container_id,
 )
@@ -99,6 +102,16 @@ def tracked(manager, data):
     }
 
 
+def read(path: str) -> str:
+    with open(path, encoding="utf-8") as file:
+        return file.read()
+
+
+def write(path: str, text: str, mode: str = "w") -> None:
+    with open(path, mode, encoding="utf-8") as file:
+        file.write(text)
+
+
 def fake_hass():
     async def run(func, *args):
         return func(*args)
@@ -179,6 +192,183 @@ async def test__check_updates_only_for_managed_apps(setup):
     assert not redis.tracked and redis.latest == "8.1"
 
 
+async def test__store_update_lists_the_services_whose_image_changes(setup):
+    manager, _, data = setup
+    await manager.async_configure("immich", managed=True)
+    manager.get("immich").store = {
+        "repo_id": "r",
+        "app_id": "immich",
+        "name": "Immich",
+        "version": "v2.1.0",
+        "package_version": "1",
+        "revision": True,
+    }
+    new = COMPOSE.replace("${IMMICH_VERSION:-release}-rknn", "v2.1.0-rknn").replace(
+        "immich-server:${IMMICH_VERSION:-release}", "immich-server:v2.1.0"
+    )
+    new = new.replace("valkey:8.0", "valkey:8.1")
+    store_app = StoreApp(
+        "r.immich",
+        "r",
+        "immich",
+        KIND_DOCKER_APPS,
+        "Immich",
+        "v2.1.0",
+        "2",
+        compose=new,
+        has_revision=True,
+    )
+
+    async def check():
+        catalog = {"r.immich": store_app}
+        return (await manager.async_check_updates(data, catalog))["immich"]
+
+    # the same app version, a new revision: a package update
+    update = await check()
+    assert update.latest_version == "v2.1.0 (package 2)"
+    # only redis has a new image; services not in the package are kept
+    assert [(s.service, s.current, s.latest) for s in update.targets] == [
+        ("redis", "8.0", "8.1")
+    ]
+
+    store_app.version, store_app.package_version = "v2.2.0", "3"
+    assert (await check()).latest_version == "v2.2.0"
+
+    # installed recorded in another form of the same version: still a package
+    manager.get("immich").store["version"] = "v2.2.0-rknn"
+    manager.get("immich").store["package_version"] = "2"
+    assert (await check()).latest_version == "v2.2.0-rknn (package 3)"
+    manager.get("immich").store.update(version="v2.1.0", package_version="1")
+
+    # the same revision, or an older version, is no update
+    store_app.version, store_app.package_version = "v2.1.0", "1"
+    assert not (await check()).has_update
+    store_app.version, store_app.package_version = "v2.0.0", "4"
+    assert not (await check()).has_update
+
+    # installed without an app version (recorded as its package number): a store
+    # that adds versions is not taken for an older version
+    manager.get("immich").store.update(version="3", package_version="3")
+    store_app.version, store_app.package_version = "v2.2.0", "4"
+    assert (await check()).latest_version == "v2.2.0"
+
+
+async def test__store_services_are_compared_as_the_app_runs_them(setup, monkeypatch):
+    manager, _, data = setup
+    manager.get("immich").store = {"repo_id": "r", "app_id": "immich", "values": {}}
+    running = {c.service: c for c in data.app_containers("immich")}
+    redis = running["redis"].image
+    override = {"text": None}
+    monkeypatch.setattr(manager, "override_path", lambda app: "/apps/immich/o.yaml")
+
+    async def read(path):
+        return override["text"]
+
+    monkeypatch.setattr(manager, "_read", read)
+
+    async def changes(services: str, env: str = ""):
+        compose = f"services:\n{services}"
+        app = StoreApp(
+            "r.immich",
+            "r",
+            "immich",
+            KIND_DOCKER_APPS,
+            "Immich",
+            "v2.1.0",
+            "2",
+            compose=compose,
+        )
+        if env:
+            monkeypatch.setattr(
+                manager, "_render", lambda *args: (compose, dict([env.split("=")]))
+            )
+
+        return [
+            (s.service, s.kind, s.current, s.latest)
+            for s in await manager._async_store_services("immich", data, app)
+        ]
+
+    # the same tag with a new digest
+    running["redis"].image = f"{redis}@sha256:bbbbbbbbbbbbbbbb"
+    assert await changes(
+        f"  redis: {{image: '{redis}@sha256:aaaaaaaaaaaaaaaa'}}\n"
+    ) == [("redis", "digest", "bbbbbbbbbbbb", "aaaaaaaaaaaa")]
+    assert (
+        await changes(f"  redis: {{image: '{redis}@sha256:bbbbbbbbbbbbbbbb'}}\n") == []
+    )
+    running["redis"].image = redis
+    # Docker Hub written in full is the same image
+    assert (
+        await changes(
+            f"  redis: {{image: 'docker.io/{redis.removeprefix('docker.io/')}'}}\n"
+        )
+        == []
+    )
+    # another image with the same tag
+    assert await changes("  redis: {image: 'ghcr.io/other/valkey:8.0'}\n") == [
+        ("redis", "image", redis, "ghcr.io/other/valkey:8.0")
+    ]
+    new_redis = "  redis: {image: 'docker.io/valkey/valkey:8.1'}\n"
+    assert await changes(new_redis) == [("redis", "tag", "8.0", "8.1")]
+    # an image the user pinned in the override stays: no change, but it is listed
+    # with the store's version, here and when there is no new package
+    override["text"] = "services:\n  redis:\n    image: " + redis + "\n"
+    assert await changes("  redis: {image: 'docker.io/valkey/valkey:8.1'}\n") == [
+        ("redis", "tag", "8.0", "8.0")
+    ]
+    app = StoreApp(
+        "r.immich",
+        "r",
+        "immich",
+        KIND_DOCKER_APPS,
+        "Immich",
+        "v2.1.0",
+        "2",
+        compose="services:\n  redis: {image: 'docker.io/valkey/valkey:8.1'}\n"
+        "  cache: {image: 'memcached:1.6'}\n",
+    )
+    held = await manager._async_store_services("immich", data, app, changes=False)
+    assert [(s.service, s.held, s.has_update) for s in held] == [
+        ("redis", "8.1", False)
+    ]
+    override["text"] = None
+    # a new service of the package; an optional one (off unless turned on) is not
+    assert await changes("  cache: {image: 'memcached:1.6'}\n") == [
+        ("cache", "image", "-", "1.6")
+    ]
+    assert (
+        await changes(
+            "  cache:\n    image: memcached:1.6\n    x-docker-apps: {optional: true}\n"
+        )
+        == []
+    )
+    # the tag of an image comes from the app's values
+    assert await changes(
+        "  redis: {image: 'docker.io/valkey/valkey:${TAG:-8.0}'}\n", env="TAG=8.1"
+    ) == [("redis", "tag", "8.0", "8.1")]
+
+
+async def test__store_services_of_a_package_that_cant_be_read(setup):
+    manager, _, data = setup
+    manager.get("immich").store = {"repo_id": "r", "app_id": "immich"}
+    for compose, changes in (
+        ("services: [1, 2]", None),  # the changes are unknown
+        (": not yaml : [", None),
+        (None, []),  # no compose file: no services
+    ):
+        app = StoreApp(
+            "r.immich",
+            "r",
+            "immich",
+            KIND_DOCKER_APPS,
+            "Immich",
+            "v2.1.0",
+            "2",
+            compose=compose,
+        )
+        assert await manager._async_store_services("immich", data, app) == changes
+
+
 async def test__skipped_untracked_version_is_hidden_until_a_newer_one(setup):
     manager, _, data = setup
     await manager.async_configure("immich", managed=True)
@@ -202,6 +392,7 @@ async def test__untracked_image_that_fails_does_not_fail_the_check(setup, monkey
     async def postgres_fails(image):
         if image.startswith("postgres"):
             raise RegistryError("GET .../tags/list: 404")
+
         return await tags(image)
 
     monkeypatch.setattr(registry, "async_tags", postgres_fails)
@@ -223,20 +414,17 @@ async def test__update_should_edit_env_once_back_up_and_recreate(setup, project)
 
     await manager.async_update(data.apps["immich"], update, data)
 
-    env = open(f"{project}/.env", encoding="utf-8").read()
+    env = read(f"{project}/.env")
     assert "IMMICH_VERSION=v2.2.0\n" in env
     assert "DB_PASSWORD=secret" in env
-    assert open(f"{project}/compose.yaml", encoding="utf-8").read() == COMPOSE
+    assert read(f"{project}/compose.yaml") == COMPOSE
     assert ("pull", "ghcr.io/immich-app/immich-server:v2.2.0") in docker.calls
     assert ("create", "immich_server-docker-apps-new") in docker.calls
     assert ("rename", "immich_server") in docker.calls
     assert ("create", "immich-redis-1") not in docker.calls
     history = manager.get("immich").history
     assert history[0]["version"] == "v2.1.0"
-    assert (
-        "IMMICH_VERSION=v2.1.0"
-        in open(f"{history[0]['dir']}/.env", encoding="utf-8").read()
-    )
+    assert "IMMICH_VERSION=v2.1.0" in read(f"{history[0]['dir']}/.env")
 
 
 async def test__rollback_should_restore_files(setup, project):
@@ -247,14 +435,13 @@ async def test__rollback_should_restore_files(setup, project):
 
     # edited by hand after the update
     env = f"{project}/.env"
-    with open(env, "a", encoding="utf-8") as file:
-        file.write("MINE=1\n")
+    write(env, "MINE=1\n", "a")
 
     data = await docker.async_fetch()
     restored = manager.get("immich").history[0]["dir"]
     assert os.path.isdir(restored)
     await manager.async_rollback(data.apps["immich"], "v2.1.0", data, "v2.2.0")
-    assert "IMMICH_VERSION=v2.1.0\n" in open(env, encoding="utf-8").read()
+    assert "IMMICH_VERSION=v2.1.0\n" in read(env)
     # the version before the rollback, with the edit, is a backup to go forward to
     history = manager.get("immich").history
     assert [h["version"] for h in history] == ["v2.2.0"]
@@ -262,23 +449,22 @@ async def test__rollback_should_restore_files(setup, project):
 
     data = await docker.async_fetch()
     await manager.async_rollback(data.apps["immich"], "v2.2.0", data)
-    assert "MINE=1" in open(env, encoding="utf-8").read()
+    assert "MINE=1" in read(env)
 
 
 async def test__rollback_to_the_oldest_of_full_history(setup, project):
-    manager, docker, data = setup
+    manager, _docker, data = setup
     app = data.apps["immich"]
     for version in [f"v{i}" for i in range(1, apps_module.HISTORY_KEEP + 1)]:
-        with open(f"{project}/.env", "w", encoding="utf-8") as file:
-            file.write(f"IMMICH_VERSION={version}\n")
+        write(f"{project}/.env", f"IMMICH_VERSION={version}\n")
         await manager._async_backup(
             app, [*app.config_files, f"{project}/.env"], version
         )
-    with open(f"{project}/.env", "w", encoding="utf-8") as file:
-        file.write("IMMICH_VERSION=v4\n")
+
+    write(f"{project}/.env", "IMMICH_VERSION=v4\n")
 
     await manager.async_rollback(app, "v1", data, "v4")
-    assert open(f"{project}/.env", encoding="utf-8").read() == "IMMICH_VERSION=v1\n"
+    assert read(f"{project}/.env") == "IMMICH_VERSION=v1\n"
 
 
 async def test__failed_rollback_stays_on_the_version_it_had(
@@ -296,12 +482,14 @@ async def test__failed_rollback_stays_on_the_version_it_had(
         calls.append(1)
         if len(calls) == 1:  # the earlier version doesn't come up
             raise DockerError(500, "port is already allocated")
+
         await apply(*args, **kwargs)
 
     monkeypatch.setattr(manager, "_async_apply", first_apply_fails)
     with pytest.raises(AppError, match="stays on the version it had"):
         await manager.async_rollback(data.apps["immich"], "v2.1.0", data, "v2.2.0")
-    assert "IMMICH_VERSION=v2.2.0" in open(f"{project}/.env", encoding="utf-8").read()
+
+    assert "IMMICH_VERSION=v2.2.0" in read(f"{project}/.env")
     # the backup of the earlier version is still there to try again
     history = manager.get("immich").history
     assert "v2.1.0" in [h["version"] for h in history]
@@ -309,7 +497,7 @@ async def test__failed_rollback_stays_on_the_version_it_had(
 
 
 async def test__failed_pull_should_roll_back(setup, project, monkeypatch):
-    manager, docker, data = setup
+    manager, _docker, data = setup
     await manager.async_configure("immich", managed=True)
     update = (await manager.async_check_updates(data, {}))["immich"]
 
@@ -319,13 +507,14 @@ async def test__failed_pull_should_roll_back(setup, project, monkeypatch):
     monkeypatch.setattr(manager.engine, "async_pull", pull_fails)
     with pytest.raises(AppError, match="rolled back"):
         await manager.async_update(data.apps["immich"], update, data)
-    assert "IMMICH_VERSION=v2.1.0\n" in open(f"{project}/.env", encoding="utf-8").read()
+
+    assert "IMMICH_VERSION=v2.1.0\n" in read(f"{project}/.env")
 
 
 async def test__failed_restore_keeps_the_backup_and_both_errors(
     setup, project, monkeypatch
 ):
-    manager, docker, data = setup
+    manager, _docker, data = setup
     await manager.async_configure("immich", managed=True)
     update = (await manager.async_check_updates(data, {}))["immich"]
 
@@ -341,11 +530,13 @@ async def test__failed_restore_keeps_the_backup_and_both_errors(
     async def restore_fails(app_key, model, data, pull, **kwargs):
         if not pull:  # putting back the backup
             await apply_fails()
+
         await apply(app_key, model, data, pull, **kwargs)
 
     monkeypatch.setattr(manager, "_async_apply", restore_fails)
     with pytest.raises(UpdateKeptError) as err:
         await manager.async_update(data.apps["immich"], update, data)
+
     assert "The image does not exist" in str(err.value)
     assert "Putting back v2.1.0 failed too" in str(err.value)
     assert "already allocated" in str(err.value)
@@ -357,7 +548,7 @@ async def test__failed_restore_keeps_the_backup_and_both_errors(
 async def test__failed_health_after_start_rolls_back_only_apps_without_data(
     setup, project, monkeypatch, keeps_data
 ):
-    manager, docker, data = setup
+    manager, _docker, data = setup
     await manager.async_configure("immich", managed=True)
     update = (await manager.async_check_updates(data, {}))["immich"]
 
@@ -368,28 +559,24 @@ async def test__failed_health_after_start_rolls_back_only_apps_without_data(
     if keeps_data:
         # the new version may have migrated its data: it stays
         path = f"{project}/compose.yaml"
-        with open(path, encoding="utf-8") as file:
-            text = file.read()
-        with open(path, "w", encoding="utf-8") as file:
-            file.write(
-                text.replace(
-                    '      - "2283:2283"\n',
-                    '      - "2283:2283"\n    volumes:\n      - ./upload:/data\n',
-                )
-            )
+        write(
+            path,
+            read(path).replace(
+                '      - "2283:2283"\n',
+                '      - "2283:2283"\n    volumes:\n      - ./upload:/data\n',
+            ),
+        )
         with pytest.raises(UpdateKeptError, match="was not rolled back"):
             await manager.async_update(data.apps["immich"], update, data)
-        assert (
-            "IMMICH_VERSION=v2.2.0" in open(f"{project}/.env", encoding="utf-8").read()
-        )
+
+        assert "IMMICH_VERSION=v2.2.0" in read(f"{project}/.env")
         assert manager.get("immich").history  # to roll back to by hand
     else:
         # nothing written anywhere: going back is always safe
         with pytest.raises(AppError, match="rolled back"):
             await manager.async_update(data.apps["immich"], update, data)
-        assert (
-            "IMMICH_VERSION=v2.1.0" in open(f"{project}/.env", encoding="utf-8").read()
-        )
+
+        assert "IMMICH_VERSION=v2.1.0" in read(f"{project}/.env")
 
 
 async def test__update_leaves_the_other_services_alone(setup, project):
@@ -424,6 +611,7 @@ async def test__undoing_an_update_leaves_the_other_services_alone(
     monkeypatch.setattr(manager, "_async_wait_healthy", unhealthy)
     with pytest.raises(AppError, match="rolled back"):
         await manager.async_update(data.apps["immich"], update, data)
+
     assert database["Id"] in docker.containers  # not recreated either way
 
 
@@ -433,14 +621,8 @@ async def test__update_single_untracked_service(setup, project):
         data.apps["immich"], ["redis"], None, data
     )
     assert changes == {"redis": "8.1"}
-    assert (
-        "image: docker.io/valkey/valkey:8.1\n"
-        in open(f"{project}/compose.yaml", encoding="utf-8").read()
-    )
-    assert (
-        "# keep this comment"
-        in open(f"{project}/compose.yaml", encoding="utf-8").read()
-    )
+    assert "image: docker.io/valkey/valkey:8.1\n" in read(f"{project}/compose.yaml")
+    assert "# keep this comment" in read(f"{project}/compose.yaml")
     # the backup is named after the tag before, so it can be rolled back to
     assert manager.history_versions("immich") == ["redis 8.0"]
 
@@ -526,6 +708,7 @@ async def test__home_assistant_app_changes_alone(setup):
         with pytest.raises(AppError, match="immich still changing"):
             async with manager._operation("homeassistant", "update"):
                 pass
+
         async with manager._operation("jellyfin", "update"):
             pass  # other apps run side by side
 
@@ -606,3 +789,71 @@ def test__system_paths_are_found_however_they_are_written(path):
 )
 def test__folders_that_only_look_like_system_paths_are_fine(path):
     assert not apps_module.system_path(path)
+
+
+async def test__store_upstream_leaves_out_pinned_images_and_bad_filters(setup):
+    manager, _, data = setup
+    update = AppUpdate("immich", "v2.1.0", "v2.1.0")
+    found = await manager._async_store_upstream("immich", data, update)
+    assert found  # a tracked image with newer tags in the registry
+    service = next(iter(found))
+    # a filter that isn't a regular expression doesn't fail the check
+    manager.get("immich").exclude = "["
+    assert await manager._async_store_upstream("immich", data, update) == found
+    # the user's own image: its tags say nothing about the store
+    update.services = [ServiceUpdate(service, "x:1", "1", "1", "tag", held="0.9")]
+    assert service not in await manager._async_store_upstream("immich", data, update)
+
+
+async def test__health_waits_only_for_the_services_started(setup):
+    manager, docker, data = setup
+    stopped = next(iter(docker.containers.values()))
+    stopped.update(State="exited", Status="Exited (137) 1 hour ago")
+    service = stopped["Labels"]["com.docker.compose.service"]
+    others = [c.service for c in data.app_containers("immich") if c.service != service]
+    await manager._async_wait_healthy("immich", others)
+    with pytest.raises(AppError, match="stopped"):
+        await manager._async_wait_healthy("immich")
+
+
+async def test__store_update_gets_release_notes(setup, monkeypatch):
+    manager, _, data = setup
+    await manager.async_configure("immich", managed=True)
+    manager.get("immich").store = {
+        "repo_id": "r",
+        "app_id": "immich",
+        "version": "v2.1.0",
+        "package_version": "1",
+        "revision": True,
+    }
+    store_app = StoreApp(
+        "r.immich",
+        "r",
+        "immich",
+        KIND_DOCKER_APPS,
+        "Immich",
+        "v2.2.0",
+        "2",
+        compose=COMPOSE,
+        has_revision=True,
+        release_url="https://example.com/immich/v2.2.0",
+        changelog="## v2.2.0\n- From the store\n\n## v2.1.0\n- Old",
+    )
+
+    async def check():
+        catalog = {"r.immich": store_app}
+        return (await manager.async_check_updates(data, catalog))["immich"]
+
+    update = await check()
+    assert update.release_notes == "## v2.2.0\n- From the store"
+    assert update.release_url == "https://example.com/immich/v2.2.0"
+
+    # a notes step that breaks leaves the notes out, nothing else
+    def broken(*args):
+        raise ValueError("bad")
+
+    monkeypatch.setattr(apps_module, "release_notes", broken)
+    update = await check()
+    assert (update.release_notes, update.release_url) == (None, None)
+    assert update.has_update and update.latest_version == "v2.2.0"
+    assert update.error is None

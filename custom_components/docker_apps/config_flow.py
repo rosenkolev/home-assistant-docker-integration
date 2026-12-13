@@ -67,6 +67,7 @@ def suggest_folders(containers: list[dict]) -> tuple[str, str]:
     )
     if not dirs:
         return DEFAULT_APPS_ROOT, DEFAULT_DATA_ROOT
+
     parents = {posixpath.dirname(d.rstrip("/")) for d in dirs}
     apps_root = parents.pop() if len(parents) == 1 else posixpath.commonpath(dirs)
     if apps_root in ("", "/"):
@@ -91,10 +92,13 @@ def detect_kind(url: str) -> str | None:
     lower = url.lower()
     if url in KNOWN_REPOSITORIES:
         return KNOWN_REPOSITORIES[url][0]
+
     if "tipi" in lower:
         return KIND_RUNTIPI
+
     if "casaos" in lower:
         return KIND_CASAOS
+
     return None
 
 
@@ -148,6 +152,7 @@ class DockerAppsConfigFlow(ConfigFlow, domain=DOMAIN):
                 title=DEFAULT_NAME,
                 data={**self._data, **user_input},
             )
+
         apps_root, data_root = self._suggested
         return self.async_show_form(
             step_id="folders",
@@ -179,12 +184,16 @@ class DockerAppsOptionsFlow(OptionsFlow):
                 parse_owner(user_input[CONF_FILE_OWNER])
             except ValueError:
                 errors[CONF_FILE_OWNER] = "invalid_owner"
+
             if not errors:
                 return self.async_create_entry(data=user_input)
+
             current = {**current, **user_input}
+
         untracked = current.get(CONF_UNTRACKED)
         if untracked is None:
             untracked = list(DEFAULT_UNTRACKED)
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -237,6 +246,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
             entry = self._get_entry()
             if any(s.data.get(CONF_REPO_URL) == url for s in entry.subentries.values()):
                 return self.async_abort(reason="already_configured")
+
             if kind not in KINDS:
                 errors[CONF_REPO_KIND] = "unknown_kind"
             else:
@@ -244,6 +254,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                     name = KNOWN_REPOSITORIES[url][1]
                 else:
                     name = default_name(url)
+
                 repository = Repository(url=url, kind=kind, name=name)
                 try:
                     apps, _, info = await async_fetch_repository(
@@ -259,6 +270,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                         # the name the store gives itself (CasaOS store-config.json)
                         if info:
                             name = info.text("name", self.hass.config.language)
+
                         return self.async_create_entry(
                             title=f"{name} ({len(apps)} apps)",
                             data={
@@ -311,6 +323,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             if entry.state is not ConfigEntryState.LOADED:
                 return self.async_abort(reason="not_loaded")
+
             runtime = entry.runtime_data
             await runtime.catalog.async_refresh()
             # store app updates show up after the check, without holding the form
@@ -328,6 +341,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                 return self.async_update_and_abort(
                     entry, subentry, title=count_in_title(subentry.title, count)
                 )
+
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema({}),

@@ -51,12 +51,15 @@ async def _log_payloads(
     if tty:
         async for chunk in content.iter_any():
             yield chunk
+
         return
+
     while True:
         try:
             header = await content.readexactly(8)
         except asyncio.IncompleteReadError:
             return
+
         size = struct.unpack(">I", header[4:8])[0]
         yield await content.readexactly(size)
 
@@ -80,6 +83,7 @@ def pull_error(image: str, err: DockerError) -> DockerError:
             f"The image {image} does not exist in its registry. "
             "Its tag or name is wrong in the app's compose file.",
         )
+
     return err
 
 
@@ -107,12 +111,14 @@ class DockerClient:
             connector = aiohttp.UnixConnector(path=self.url[len("unix://") :])
         else:
             connector = aiohttp.TCPConnector()
+
         return aiohttp.ClientSession(connector=connector, timeout=DEFAULT_TIMEOUT)
 
     @property
     def session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = self._create_session()
+
         return self._session
 
     async def async_connect(self) -> dict:
@@ -166,6 +172,7 @@ class DockerClient:
                 message = body.get("message", str(body))
             except (ValueError, aiohttp.ContentTypeError):
                 message = await response.text()
+
             response.release()
             raise DockerError(response.status, message)
 
@@ -176,10 +183,12 @@ class DockerClient:
         async with response:
             if response.status == 204:
                 return None
+
             try:
                 text = await response.text()
             except (TimeoutError, aiohttp.ClientError) as err:
                 raise DockerConnectionError(f"{method} {path}: {err}") from err
+
             return json.loads(text) if text else None
 
     # --- system ---
@@ -260,6 +269,7 @@ class DockerClient:
         )
         async with response:
             raw = await response.read()
+
         return raw.decode("utf-8", "replace") if tty else demux_logs(raw)
 
     async def async_container_logs_follow(
@@ -283,8 +293,10 @@ class DockerClient:
                     # not kept growing
                     lines.append(buffer)
                     buffer = ""
+
                 for line in lines:
                     yield line
+
             buffer += decoder.decode(b"", final=True)
             if buffer:
                 yield buffer
@@ -314,6 +326,7 @@ class DockerClient:
         except DockerError as err:
             if err.status == 404:
                 return None
+
             raise
 
     async def async_image_pull(self, image: str) -> AsyncIterator[dict]:
@@ -328,6 +341,7 @@ class DockerClient:
             )
         except DockerError as err:
             raise pull_error(image, err) from err
+
         async with response:
             lines = aiter(response.content)
             while True:
@@ -344,11 +358,13 @@ class DockerClient:
                         f"pull of {image} stalled: no progress for "
                         f"{PULL_STALL_SECONDS // 60} minutes",
                     ) from err
+
                 line = line.strip()
                 if line:
                     message = json.loads(line)
                     if "error" in message:
                         raise pull_error(image, DockerError(500, message["error"]))
+
                     yield message
 
     # --- prune ---
@@ -408,11 +424,14 @@ class DockerClient:
 def _clean_params(params: dict | None) -> dict | None:
     if params is None:
         return None
+
     clean = {}
     for key, value in params.items():
         if value is None:
             continue
+
         clean[key] = ("1" if value else "0") if isinstance(value, bool) else str(value)
+
     return clean
 
 
@@ -424,15 +443,18 @@ def demux_logs(raw: bytes) -> str:
         if raw[i] not in (0, 1, 2) or raw[i + 1 : i + 4] != b"\x00\x00\x00":
             # not multiplexed after all
             return raw.decode("utf-8", "replace")
+
         size = struct.unpack(">I", raw[i + 4 : i + 8])[0]
         out.append(raw[i + 8 : i + 8 + size])
         i += 8 + size
+
     return b"".join(out).decode("utf-8", "replace")
 
 
 def parse_time(value: str | None) -> datetime | None:
     if not value or value.startswith("0001-"):
         return None
+
     # Docker uses RFC 3339 with nanoseconds; Python takes at most microseconds
     value = re.sub(r"(\.\d{6})\d+", r"\1", value.replace("Z", "+00:00"))
     try:
@@ -493,10 +515,13 @@ def parse_disk_usage(data: dict) -> DiskUsage:
 def health_from_status(status: str) -> str | None:
     if "(healthy)" in status:
         return "healthy"
+
     if "(unhealthy)" in status:
         return "unhealthy"
+
     if "(health: starting)" in status:
         return "starting"
+
     return None
 
 
@@ -508,6 +533,7 @@ def container_key(labels: dict[str, str], name: str) -> tuple[str, str]:
         number = labels.get(LABEL_NUMBER, "1")
         key = f"{project}/{service}" + ("" if number in ("", "1") else f"-{number}")
         return key, project
+
     return name, name
 
 
@@ -537,6 +563,7 @@ def build_docker_data(info: dict, containers: list[dict]) -> DockerData:
         # a key for a moment: show the old one; after a self-update, the one in use
         if key in items and (is_temporary(name) or not is_temporary(items[key].name)):
             continue
+
         project = labels.get(LABEL_PROJECT)
         status = raw.get("Status", "")
 
@@ -583,6 +610,7 @@ def build_docker_data(info: dict, containers: list[dict]) -> DockerData:
                 working_dir=labels.get(LABEL_WORKING_DIR),
                 config_files=config_files.split(",") if config_files else [],
             )
+
         if key not in app.container_keys:
             app.container_keys.append(key)
 

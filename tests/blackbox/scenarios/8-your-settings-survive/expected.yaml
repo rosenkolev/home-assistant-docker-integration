@@ -1,0 +1,159 @@
+- step: install v1 pair
+  dialog:
+    web_port: 8099
+    requested_web_port: 8099
+    ports:
+    - 8099
+  containers:
+    pair-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      restart: unless-stopped
+    pair-worker-1:
+      image: alpine:3.20
+      state: running
+      restart: unless-stopped
+  files:
+    apps/pair/.env:
+      APP_DATA_DIR: /srv/data/pair
+      APP_PORT: '8099'
+      PGID: '1000'
+      PUID: '1000'
+      TZ: Europe/Sofia
+    apps/pair/compose.override.yaml:
+      services: {}
+    apps/pair/compose.yaml:
+      name: pair
+      services:
+        web:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+        worker:
+          image: alpine:3.20
+          restart: unless-stopped
+          command: sleep infinity
+  history: {}
+- step: environment pair web
+  containers:
+    pair-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      environment:
+        LANG: bg
+      restart: unless-stopped
+    pair-worker-1: unchanged
+  files:
+    apps/pair/.env: unchanged
+    apps/pair/compose.override.yaml:
+      services:
+        web:
+          environment:
+            LANG: bg
+    apps/pair/compose.yaml: unchanged
+  history: unchanged
+- step: volumes pair web
+  containers:
+    pair-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      mounts:
+      - /srv/media:/media:rw
+      environment:
+        LANG: bg
+      restart: unless-stopped
+    pair-worker-1: unchanged
+  files:
+    apps/pair/.env: unchanged
+    apps/pair/compose.override.yaml:
+      services:
+        web:
+          environment:
+            LANG: bg
+          volumes:
+          - /srv/media:/media
+    apps/pair/compose.yaml: unchanged
+  history: unchanged
+- step: override pair
+  containers: unchanged
+  files:
+    apps/pair/.env: unchanged
+    apps/pair/compose.override.yaml:
+      services:
+        web:
+          environment:
+            LANG: bg
+          volumes:
+          - /srv/media:/media
+        worker:
+          image: alpine:3.19
+    apps/pair/compose.yaml: unchanged
+  history: unchanged
+- step: check v2 pair
+  update:
+    available: true
+    installed: 1.10.0
+    latest: 1.10.1
+    changes:
+    - 'web: v1.10.0 -> v1.10.1'
+    - 'worker: 3.20 -> 3.19'
+    held:
+      worker: '3.21'
+    upstream:
+      web: v1.10.2
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: update v2 pair
+  containers:
+    pair-web-1:
+      image: traefik/whoami:v1.10.1
+      state: running
+      ports:
+      - 8099:80/tcp
+      mounts:
+      - /srv/media:/media:rw
+      environment:
+        LANG: bg
+      restart: unless-stopped
+    pair-worker-1:
+      image: alpine:3.19
+      state: running
+      restart: unless-stopped
+  files:
+    apps/pair/.env: unchanged
+    apps/pair/compose.override.yaml: unchanged
+    apps/pair/compose.yaml:
+      name: pair
+      services:
+        web:
+          image: traefik/whoami:v1.10.1
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+        worker:
+          image: alpine:3.21
+          restart: unless-stopped
+          command: sleep infinity
+  history:
+    pair:
+    - 1.10.0
+- step: check v2 pair
+  update:
+    available: false
+    installed: 1.10.1
+    latest: 1.10.1
+    held:
+      worker: '3.21'
+    upstream:
+      web: v1.10.2
+  containers: unchanged
+  files: unchanged
+  history: unchanged

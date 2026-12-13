@@ -48,6 +48,7 @@ def raw(
             "com.docker.compose.project.working_dir": f"/srv/{project}",
             "com.docker.compose.project.config_files": f"/srv/{project}/compose.yaml",
         }
+
     return {
         "Id": name * 8,
         "Names": [f"/{name}"],
@@ -308,6 +309,7 @@ class FakeLogs(FakePull):
             async def readexactly(self, size):
                 if len(logs.data) < size:
                     raise asyncio.IncompleteReadError(logs.data, size)
+
                 part, logs.data = logs.data[:size], logs.data[size:]
                 return part
 

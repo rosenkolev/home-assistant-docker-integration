@@ -22,8 +22,10 @@ def _count(node: yaml.Node, memo: dict[int, int], open_: set[int]) -> int:
     key = id(node)
     if key in memo:
         return memo[key]
+
     if key in open_:
         raise YamlTooBig("an alias refers to itself")
+
     open_.add(key)
     total = 1
     if isinstance(node, yaml.SequenceNode):
@@ -32,9 +34,11 @@ def _count(node: yaml.Node, memo: dict[int, int], open_: set[int]) -> int:
         total += sum(
             _count(k, memo, open_) + _count(v, memo, open_) for k, v in node.value
         )
+
     open_.discard(key)
     if total > MAX_VALUES:
         raise YamlTooBig(f"too many values (YAML aliases): more than {MAX_VALUES}")
+
     memo[key] = total
     return total
 
@@ -42,6 +46,7 @@ def _count(node: yaml.Node, memo: dict[int, int], open_: set[int]) -> int:
 def check_size(node: yaml.Node | None) -> None:
     if node is None:
         return
+
     try:
         _count(node, {}, set())
     except RecursionError as err:
@@ -63,4 +68,4 @@ class GuardedLoader(_SafeLoader):
 
 def safe_load(text: str | bytes | None):
     """yaml.safe_load, guarded."""
-    return yaml.load(text or "", Loader=GuardedLoader)  # noqa: S506 (a SafeLoader)
+    return yaml.load(text or "", Loader=GuardedLoader)

@@ -8,6 +8,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * **Setup:** stores CasaOS official, Runtipi official and `rosenkolev/docker-apps-store` (Docker Apps).
 * **Language:** run the panel scenarios in English, then the starred (★) ones in Bulgarian.
 * **Done when:** every scenario passes, and the Home Assistant log has no `docker_apps` errors.
+* **Store versions (section 7):** serve the store as a tarball in the sandbox (`docker run -d --network host -v /workspace/store:/srv busybox httpd -f -p 18090 -h /srv`), add `http://127.0.0.1:18090/store.tar.gz` as a Docker Apps store, and replace the tarball for each store state, then **Check for updates**.
 
 ## 1. Setup and options
 
@@ -195,6 +196,39 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 **Scenario: store has an older version**
 * Given an app installed at 0.4.4 and the store offers 0.4.0
 * Then no update is offered
+* Given the store has no `version` or `revision` for the app (its package is a hash)
+* Then no update is offered either
+
+**Scenario: store app update with new images** ★
+* Given a store app at v3.4.1 and its store at v3.4.2 with a new `revision`, two images changed
+* Then the card says "Update available: v3.4.2" and "2 services change"
+* When I expand the containers
+* Then the two changed containers show their new tag, the others none
+* And the update entity's release notes list the two services with the old and new tag
+
+**Scenario: package update without a new version** ★
+* Given a store app at v3.4.1 whose store raised only the `revision`
+* Then the card says "Package update: v3.4.1", never a hash
+* And it says which services get a new image, or "No new images, only the app's settings change"
+* When I update
+* Then the app runs the new package, and my override and `.env` stay
+* And no update is offered after it
+
+**Scenario: same revision**
+* Given the store's compose file changed but its `revision` did not
+* Then no update is offered
+
+**Scenario: installed before the store had revisions**
+* Given an app installed from a store without `revision`, and the store now has `revision: 1` at the same version
+* Then no update is offered
+* When the store raises the revision or the version
+* Then the update is offered
+
+**Scenario: skip a package update**
+* When I skip a package update
+* Then it is hidden
+* When the store raises the revision again
+* Then the new one is offered
 
 **Scenario: a broken override**
 * Given `compose.override.yaml` is not valid YAML
@@ -305,3 +339,45 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Then it lists the apps with the launcher on
 * When I tap one
 * Then its web UI opens
+
+## 13. Store repository workflow (`rosenkolev/docker-apps-store`)
+
+Run `pytest .github` in the store repository; on GitHub, run the **Store** workflow on demand.
+
+**Scenario: follow a release**
+* Given an app in `auto_updated_apps.json` and a newer `vX.Y.Z` tag of its repository, also one whose release is only a draft
+* When the daily run starts
+* Then the app's image gets the tag, its `version` follows, and its `revision` goes up by one
+
+**Scenario: images released together**
+* Given Immich with `follow: [immich-machine-learning]`
+* When a new Immich release comes
+* Then the server, machine learning and machine learning `-rknn` images get the same version, each keeping its form
+* Given one of them is not published yet
+* Then none of them change until it is
+
+**Scenario: stay on the major version**
+* Given `same_major: true` and a new major release
+* Then the app stays on its major version, and takes the newest release of it
+
+**Scenario: a change on main**
+* When I push a compose change of an app (an image, a default, a service)
+* Then the workflow raises its `revision` and commits
+* When the change is only a comment, or I raised the `revision` myself
+* Then it raises nothing
+* When the main image changed
+* Then `version` becomes that image's version (`2.1.5-alpine` gives `2.1.5`)
+
+**Scenario: a run that failed**
+* Given a change on main whose workflow run failed, or whose push was refused
+* When the next run starts
+* Then it raises the revision of that change too
+
+**Scenario: a registry is down**
+* Given one auto-updated app whose release or registry can't be read
+* When the daily run starts
+* Then the other apps are still updated, and the run shows a warning for that app
+
+**Scenario: checks**
+* Given an app without `version` or `revision`, or a `follow` image no service uses
+* Then the workflow fails and names it

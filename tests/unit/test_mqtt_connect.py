@@ -2,11 +2,11 @@
 
 from types import SimpleNamespace
 
-from custom_components.docker_apps._compose import load_yaml
-from custom_components.docker_apps._store import parse_docker_apps_compose
 import pytest
 
 from custom_components.docker_apps._access import MQTT_ACCESS
+from custom_components.docker_apps._compose import load_yaml
+from custom_components.docker_apps._store import parse_docker_apps_compose
 from custom_components.docker_apps.apps import HostAccessError, mqtt_values
 from tests.unit.test_store_install import manager  # noqa: F401 (fixture)
 
@@ -74,6 +74,7 @@ async def test__the_broker_login_needs_the_users_approval(manager):  # noqa: F81
         await manager.async_install_store_app(
             parse_docker_apps_compose(SPEAKER, "repo"), data=data
         )
+
     assert MQTT_ACCESS in err.value.access
     assert not manager.client.containers
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import re
 import secrets
 import string
@@ -22,17 +23,14 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
-import logging
-
 import yaml
 
-from ._definition import KEY as DEFINITION_KEY, parse_definition
-from ._i18n import (
-    english as _localized,
-    other_languages as _other_languages,
-    pick_translation,
-    text as _text,
-)
+from ._definition import KEY as DEFINITION_KEY
+from ._definition import parse_definition
+from ._i18n import english as _localized
+from ._i18n import other_languages as _other_languages
+from ._i18n import pick_translation
+from ._i18n import text as _text
 from ._models import split_image
 from ._versions import parse_tag
 from ._yaml import safe_load
@@ -62,6 +60,37 @@ class StoreVariable:
     min: int | None = None
 
 
+_RELEASE = re.compile(r"v?(\d+(?:\.\d+)*)")
+
+
+def _release(version: str | None) -> tuple[int, ...] | None:
+    """The leading version numbers: v3.4.1-rknn and 3.4.1 are (3, 4, 1)."""
+    match = _RELEASE.match(version or "")
+    return tuple(int(n) for n in match[1].split(".")) if match else None
+
+
+def compare_releases(a: str | None, b: str | None) -> int | None:
+    """1, 0 or -1 as release a is newer, the same or older than b; None when
+    either has no version numbers. 2.1 is 2.1.0, so 2.0.9 is older."""
+    first, second = _release(a), _release(b)
+    if not first or not second:
+        return None
+
+    size = max(len(first), len(second))
+    first += (0,) * (size - len(first))
+    second += (0,) * (size - len(second))
+    return (first > second) - (first < second)
+
+
+CHANGELOG = "CHANGELOG.md"
+_MAX_CHANGELOG = 64 * 1024
+
+
+def _changelog(files: dict[str, str], folder: str) -> str | None:
+    text = files.get(f"{folder}/{CHANGELOG}" if folder else CHANGELOG)
+    return text[:_MAX_CHANGELOG] if text and text.strip() else None
+
+
 @dataclass
 class StoreApp:
     id: str
@@ -82,6 +111,8 @@ class StoreApp:
     source: str | None = None
     author: str = ""  # who makes the app
     release_notes: str | None = None
+    # a page about the new version, from the store
+    release_url: str | None = None
     content_hash: str | None = None
     main_service: str | None = None
     web_port: int | None = None
@@ -94,6 +125,10 @@ class StoreApp:
     files: dict[str, str] = field(default_factory=dict)
     # other languages of the texts (TRANSLATED): {"name": {"de-de": ...}}
     translations: dict[str, dict[str, str]] = field(default_factory=dict)
+    # package_version is x-docker-apps.revision: a number raised with each change
+    has_revision: bool = False
+    # the CHANGELOG.md next to the app in its repository
+    changelog: str | None = None
 
     def text(self, name: str, language: str | None) -> str | None:
         """A text (name, tagline, ...) in a Home Assistant language, else English."""
@@ -110,6 +145,8 @@ class StoreApp:
         if not with_compose:
             data.pop("compose")
             data.pop("files")
+            data.pop("changelog")
+
         return data
 
     @classmethod
@@ -121,22 +158,62 @@ class StoreApp:
     def supports(self, arch: str) -> bool:
         if not self.architectures:
             return True
+
         arch = ARCH_ALIASES.get(arch, arch)
         return arch in {ARCH_ALIASES.get(a, a) for a in self.architectures}
 
     def is_newer_than(
-        self, package_version: str | None, content_hash: str | None
+        self,
+        package_version: str | None,
+        content_hash: str | None,
+        version: str | None = None,
+        revision: bool = False,
     ) -> bool:
+        """Whether this package is an update of the installed one: its package
+        version and content hash, its app version, and whether its package
+        version is a revision (`x-docker-apps.revision`)."""
         if package_version is None:
             return False
-        store = parse_tag(self.package_version)
-        installed = parse_tag(package_version)
-        if store and installed and store[0] == installed[0]:
-            # same shape, such as 0.4.4 and 0.4.0: never offer an older version
-            if store[1] != installed[1]:
-                return store[1] > installed[1]
+
+        # the app version first: without one in the store the package version is
+        # a hash, and only the image tag says 0.4.0 is older than 0.4.4. Its
+        # numbers count: an install recorded 2.1.4-alpine, the store says 2.1.4.
+        order = compare_releases(self.version, version)
+        if order:
+            return order > 0  # never an older version
+
+        if self.has_revision:
+            # a Runtipi install always recorded its tipi_version
+            revision = revision or self.kind == KIND_RUNTIPI
+            if revision and package_version.isdigit():
+                return int(self.package_version) > int(package_version)
+
+            if order == 0:
+                # installed at this version before the store numbered its
+                # packages: what the store then had became its first revision
+                return int(self.package_version) > 1
+
+            # installed before, at a version that can't be compared
+            return self._changed(package_version, content_hash)
+
+        mine, theirs = self.package_version, package_version
+        if "sha256:" not in (mine[:7], theirs[:7]):
+            store_tag, installed_tag = parse_tag(mine), parse_tag(theirs)
+            # same shape, such as Runtipi's tipi_version 241 and 240
+            if (
+                store_tag
+                and installed_tag
+                and store_tag[0] == installed_tag[0]
+                and store_tag[1] != installed_tag[1]
+            ):
+                return store_tag[1] > installed_tag[1]
+
+        return self._changed(package_version, content_hash)
+
+    def _changed(self, package_version: str, content_hash: str | None) -> bool:
         if self.content_hash and content_hash:
             return self.content_hash != content_hash
+
         return self.package_version != package_version
 
 
@@ -168,9 +245,11 @@ def parse_store_info(text: str) -> StoreInfo | None:
     data = safe_load(text)
     if not isinstance(data, dict):
         return None
+
     name = _localized(data.get("name"))
     if not name:
         return None
+
     description = _localized(data.get("description"))
     translations = {
         key: other
@@ -202,8 +281,10 @@ def name_problem(name: str) -> str | None:
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     if not _SAFE_ID.sub("", plain.lower()).strip("-"):
         return "Use Latin letters or digits in the name."
+
     if len(safe_id(name)) > MAX_APP_KEY:
         return f"The name is too long: {MAX_APP_KEY} characters at most."
+
     return None
 
 
@@ -217,6 +298,7 @@ def raw_file_url(url: str) -> str | None:
     """Base URL of single files in a GitHub repository, or None."""
     if match := _GITHUB.match(url):
         return f"https://raw.githubusercontent.com/{match[1]}/{match[2]}/HEAD"
+
     return None
 
 
@@ -224,6 +306,7 @@ def archive_url(url: str) -> str:
     """Turn a GitHub repository URL into its tarball URL; other URLs stay."""
     if match := _GITHUB.match(url):
         return f"https://codeload.github.com/{match[1]}/{match[2]}/tar.gz/HEAD"
+
     return url
 
 
@@ -237,6 +320,7 @@ def archive_urls(url: str, kind: str) -> list[str]:
     if match and kind == KIND_CASAOS:
         release = f"https://github.com/{match[1]}/{match[2]}/releases/latest/download/main.zip"
         return [release, archive_url(url)]
+
     return [archive_url(url)]
 
 
@@ -285,6 +369,7 @@ def _hash(*parts: str) -> str:
     digest = hashlib.sha256()
     for part in parts:
         digest.update(part.encode("utf-8"))
+
     return "sha256:" + digest.hexdigest()[:32]
 
 
@@ -297,6 +382,7 @@ def _port_pairs(service: dict) -> list[tuple[str, str]]:
         else:
             parts = str(port).split("/")[0].split(":")
             pairs.append((parts[-2] if len(parts) >= 2 else "", parts[-1]))
+
     return pairs
 
 
@@ -315,6 +401,7 @@ def web_endpoint(
         https = next((p for p, t in pairs if t == "3001"), None)
         if https is not None:
             return (int(https) if https.isdigit() else None), 3001, "https"
+
     return (
         int(published) if published and published.isdigit() else None,
         int(target) if target and target.isdigit() else None,
@@ -331,8 +418,10 @@ def parse_casaos_compose(text: str, repo_id: str) -> StoreApp | None:
     services = data.get("services") if isinstance(data, dict) else None
     if not isinstance(meta, dict) or not meta or not isinstance(services, dict):
         return None
+
     if not services:
         return None
+
     app_id = safe_id(
         _text(meta.get("id")) or _text(data.get("name")) or str(next(iter(services)))
     )
@@ -392,6 +481,7 @@ def _app_translations(app: StoreApp, values: dict) -> dict[str, dict[str, str]]:
     for name, value in values.items():
         if other := _other_languages(value, getattr(app, name) or ""):
             result[name] = other
+
     return result
 
 
@@ -409,6 +499,7 @@ def render_casaos(
     for service in (data.get("services") or {}).values():
         if isinstance(service, dict):
             service.pop("x-casaos", None)
+
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     for name in ("$AppID", "${AppID}", *([original] if original else [])):
         # the whole folder name: /DATA/AppData/memos2 is not memos
@@ -417,6 +508,7 @@ def render_casaos(
             lambda _: data_dir,
             text,
         )
+
     text = text.replace("/DATA/AppData/", f"{data_root}/").replace(
         "/DATA/", f"{data_root}/"
     )
@@ -431,9 +523,11 @@ def service_notes(compose: str | None, language: str | None = None) -> list[dict
         data = safe_load(compose or "") or {}
     except yaml.YAMLError:
         return []
+
     services = data.get("services") if isinstance(data, dict) else None
     if not isinstance(services, dict):
         return []
+
     definition = parse_definition(data).services
     result = []
     for name, spec in services.items():
@@ -451,6 +545,7 @@ def service_notes(compose: str | None, language: str | None = None) -> list[dict
                 and _text(item.get("container"))
                 and (text := _localized(item.get("description")))
             ]
+
         result.append(
             {
                 "name": str(name),
@@ -461,6 +556,7 @@ def service_notes(compose: str | None, language: str | None = None) -> list[dict
                 **notes,
             }
         )
+
     return result
 
 
@@ -477,11 +573,14 @@ def parse_runtipi(
     config = json.loads(config_text)
     if not isinstance(config, dict):
         return None
+
     if not config.get("available", True) or config.get("deprecated"):
         return None
+
     app_id = safe_id(_text(config.get("id")))
     if not _text(config.get("id")):
         return None
+
     # Runtipi uses one file: docker-compose.yml in its new format (with x-runtipi),
     # else docker-compose.json. An old docker-compose.yml next to the json is kept
     # for old Runtipi versions only and is often out of date.
@@ -494,8 +593,10 @@ def parse_runtipi(
         )
     else:
         compose = compose_text
+
     if compose is None:
         return None
+
     compose = _publish_main_port(compose)
 
     fields = config.get("form_fields")
@@ -538,6 +639,8 @@ def parse_runtipi(
         name=_text(config.get("name")) or app_id,
         version=_text(config.get("version")),
         package_version=_text(config.get("tipi_version")) or "0",
+        # tipi_version goes up with each change of the app, as a revision
+        has_revision=_text(config.get("tipi_version")).isdigit(),
         tagline=_text(config.get("short_desc")),
         description=description or _text(config.get("description")),
         categories=_texts(config.get("categories")),
@@ -568,12 +671,15 @@ def _publish_main_port(compose: str) -> str:
         meta = (isinstance(service, dict) and service.get("x-runtipi")) or {}
         if not (meta.get("is_main") and meta.get("internal_port")):
             continue
+
         ports = service.get("ports") or []
         if "${APP_PORT}" not in str(ports):
             service["ports"] = [f"${{APP_PORT}}:{meta['internal_port']}", *ports]
             changed = True
+
     if not changed:
         return compose
+
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 
@@ -609,8 +715,10 @@ def runtipi_dynamic_to_compose(data: dict) -> dict:
         for key, value in item.items():
             if key in _DYNAMIC_SAME or key in _DYNAMIC_RENAMED:
                 service[_DYNAMIC_RENAMED.get(key, key)] = value
+
         if ports := [p for port in item.get("addPorts") or [] for p in _ports(port)]:
             service["ports"] = ports
+
         if env := item.get("environment"):
             pairs = (
                 [(e["key"], e["value"]) for e in env]
@@ -621,18 +729,23 @@ def runtipi_dynamic_to_compose(data: dict) -> dict:
             service["environment"] = {
                 k: str(v).lower() if isinstance(v, bool) else v for k, v in pairs
             }
+
         if volumes := item.get("volumes"):
             service["volumes"] = [_volume(v) for v in volumes]
+
         for key, target in (("healthCheck", "healthcheck"), ("deploy", "deploy")):
             if item.get(key):
                 service[target] = _snake_keys(item[key])
+
         meta = {
             "is_main": item.get("isMain"),
             "internal_port": item.get("internalPort"),
         }
         if meta := {k: v for k, v in meta.items() if v is not None}:
             service["x-runtipi"] = meta
+
         services[item["name"]] = service
+
     return {"services": services}
 
 
@@ -641,6 +754,7 @@ def _ports(port: dict) -> list[str]:
     mapping = f"{port['hostPort']}:{port['containerPort']}"
     if port.get("interface"):
         mapping = f"{port['interface']}:{mapping}"
+
     protocols = [p for p in ("tcp", "udp") if port.get(p)]
     return [f"{mapping}/{p}" for p in protocols] or [mapping]
 
@@ -667,8 +781,10 @@ def _snake_keys(value):
             re.sub(r"(?<!^)([A-Z])", r"_\1", k).lower(): _snake_keys(v)
             for k, v in value.items()
         }
+
     if isinstance(value, list):
         return [_snake_keys(v) for v in value]
+
     return value
 
 
@@ -679,15 +795,18 @@ def render_runtipi(app: StoreApp, project: str) -> dict:
     for service in (data.get("services") or {}).values():
         if not isinstance(service, dict):
             continue
+
         networks = service.get("networks")
         if isinstance(networks, list):
             networks = [n for n in networks if n != "tipi_main_network"]
         elif isinstance(networks, dict):
             networks.pop("tipi_main_network", None)
+
         if networks:
             service["networks"] = networks
         else:
             service.pop("networks", None)
+
         labels = service.get("labels")
         if isinstance(labels, dict):
             service["labels"] = {
@@ -697,11 +816,13 @@ def render_runtipi(app: StoreApp, project: str) -> dict:
             }
             if not service["labels"]:
                 service.pop("labels")
+
     networks = data.get("networks")
     if isinstance(networks, dict):
         networks.pop("tipi_main_network", None)
         if not networks:
             data.pop("networks")
+
     return data
 
 
@@ -727,11 +848,14 @@ def fill_info(app: StoreApp, data: dict) -> StoreApp:
             setattr(app, name, value)
             if other := _other_languages(info.get(name), value):
                 app.translations[name] = other
+
     for name in ("icon", "website", "source"):
         if not getattr(app, name) and (link := _link(info.get(name))):
             setattr(app, name, link)
+
     if not app.categories:
         app.categories = _texts(info.get("category"))
+
     return app
 
 
@@ -762,8 +886,10 @@ def parse_docker_apps_compose(
     services = data.get("services") if isinstance(data, dict) else None
     if not _localized(info.get("title")) or not isinstance(services, dict):
         return None
+
     if not services:
         return None
+
     app_id = safe_id(
         _text(info.get("id"))
         or _text(data.get("name"))
@@ -775,6 +901,9 @@ def parse_docker_apps_compose(
     main = services.get(main_name) or next(iter(services.values()))
     main = main if isinstance(main, dict) else {}
     version = _text(info.get("version")) or split_image(_text(main.get("image")))[1]
+    # a whole number; anything else is no revision
+    revision = _text(info.get("revision")).strip()
+    revision = revision if revision.isdigit() else ""
     # `port` is the default of APP_PORT (`${APP_PORT}:80`), or a port the app
     # publishes as it is (`8080:80`)
     port = _text(info.get("port")).strip()
@@ -782,6 +911,7 @@ def parse_docker_apps_compose(
     web_port, web_target, web_scheme = web_endpoint(main, "${APP_PORT}", scheme)
     if web_target is None:
         web_port, web_target, web_scheme = web_endpoint(main, port, scheme)
+
     app = StoreApp(
         id=f"{repo_id}.{app_id}",
         repo_id=repo_id,
@@ -789,7 +919,10 @@ def parse_docker_apps_compose(
         kind=KIND_DOCKER_APPS,
         name=_localized(info.get("title")),
         version=version or "",
-        package_version=_text(info.get("version")) or _hash(text),
+        # `revision` goes up with each change of the package; an older store
+        # numbers its packages with `version`
+        package_version=revision or _text(info.get("version")) or _hash(text),
+        has_revision=bool(revision),
         tagline=_localized(info.get("tagline")),
         description=_localized(info.get("description")),
         tips=_localized(info.get("tips")),
@@ -800,6 +933,7 @@ def parse_docker_apps_compose(
         source=_link(info.get("source")),
         author=_text(info.get("author")),
         release_notes=_localized(info.get("release_notes")) or None,
+        release_url=_link(info.get("release_url")),
         content_hash=_hash(text),
         main_service=main_name,
         web_port=web_port or _port(info.get("port")),
@@ -869,6 +1003,7 @@ class StoreParser:
             key=lambda p: self.files.index(p.rsplit("/", 1)[-1]),
         ):
             chosen.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", path)
+
         apps = []
         ids: set[str] = set()
         for path in sorted(chosen.values()):
@@ -882,13 +1017,20 @@ class StoreParser:
                 # one broken app is left out, the rest of the store loads
                 _LOGGER.debug("App %s left out: %s", path, err)
                 continue
+
             if not app:
                 continue
+
             if app.id in ids:
                 _LOGGER.warning("App %s left out: its id %s is taken", path, app.id)
                 continue
+
             ids.add(app.id)
+            app.changelog = _changelog(
+                files, path.rsplit("/", 1)[0] if "/" in path else ""
+            )
             apps.append(app)
+
         return apps
 
 
@@ -903,6 +1045,7 @@ class CasaOSParser(StoreParser):
         data = render_casaos(app, project, data_dir, data_root, own_data_folder)
         if port := values.get("APP_PORT"):
             publish_web_port(data, app, str(port))
+
         return data, {"AppID": project}
 
 
@@ -939,6 +1082,7 @@ class RuntipiParser(StoreParser):
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("App %s left out: %s", folder, err)
                 continue
+
             if app:
                 data = f"{folder}/data/"
                 app.files = {
@@ -948,7 +1092,10 @@ class RuntipiParser(StoreParser):
                 }
                 if raw_url:
                     app.icon = f"{raw_url}/{folder}/metadata/logo.jpg"
+
+                app.changelog = _changelog(files, folder)
                 apps.append(app)
+
         return apps
 
     def render(self, app, project, data_dir, data_root, values, own_data_folder):
@@ -1038,6 +1185,7 @@ def render_app(
     env = {**defaults, **store_env}
     if rename_containers and project not in (app.app_id, safe_id(app.name)):
         _rename_containers(data, app.app_id, project)
+
     _drop_desktop_http_port(data)
     for variable in app.variables:
         value = values.get(variable.key)
@@ -1047,9 +1195,12 @@ def render_app(
                 if variable.type == "random"
                 else variable.default or ""
             )
+
         env[variable.key] = str(value)
+
     for key, value in values.items():
         env.setdefault(key, str(value))
+
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True), env
 
 
@@ -1063,6 +1214,7 @@ def _rename_containers(data: dict, app_id: str, project: str) -> None:
         old = isinstance(service, dict) and service.get("container_name")
         if not old:
             continue
+
         # immich-db becomes photos-db; dbgate of the app db becomes photos-dbgate
         service["container_name"] = (
             project + old[len(app_id) :]
@@ -1071,9 +1223,11 @@ def _rename_containers(data: dict, app_id: str, project: str) -> None:
         )
         if service.get("network_mode"):
             continue
+
         networks = service.get("networks") or ["default"]
         if isinstance(networks, list):
             networks = dict.fromkeys(networks)
+
         service["networks"] = {
             name: {**(spec or {}), "aliases": [*(spec or {}).get("aliases", []), old]}
             for name, spec in networks.items()
@@ -1089,6 +1243,7 @@ def _drop_desktop_http_port(data: dict) -> None:
     for service in (data.get("services") or {}).values():
         if not isinstance(service, dict):
             continue
+
         targets = [t for _, t in _port_pairs(service)]
         image = str(service.get("image") or "")
         if image.startswith(LINUXSERVER_IMAGES) and {"3000", "3001"} <= set(targets):
@@ -1120,6 +1275,7 @@ def check_env(env: dict[str, str]) -> None:
     for key, value in env.items():
         if not isinstance(key, str) or not _ENV_NAME.fullmatch(key):
             raise ValueError(f"'{key}' is not a variable name")
+
         for char, words in (("\n", "line break"), ("\r", "line break"), ("\0", "NUL")):
             if char in str(value):
                 raise ValueError(f"the value of {key} can't contain a {words}")
@@ -1138,7 +1294,9 @@ def format_env(env: dict[str, str]) -> str:
         # whitespace too: a tab at the end is stripped, before # it starts a comment
         elif any(c in '#"$' or c.isspace() for c in value):
             value = f"'{value}'"
+
         lines.append(f"{key}={value}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -1178,8 +1336,10 @@ def read_archive(
                 info = parse_store_info(files.pop(name))
             except (ValueError, yaml.YAMLError) as err:
                 _LOGGER.debug("%s of %s left out: %s", name, repo_id, err)
+
             if info:
                 break
+
     return parser.parse(files, repo_id, raw_url), info
 
 
@@ -1205,16 +1365,20 @@ def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]
         data = parser.keeps(parts)
         # the store's own file only at the top: an app may have one of its own
         info = len(parts) == 1 and path in parser.info_files
-        if parts[-1] not in parser.files and not data and not info:
+        changelog = len(parts) > 1 and parts[-1] == CHANGELOG
+        if parts[-1] not in parser.files and not data and not info and not changelog:
             return
+
         if len(files) >= MAX_FILES:
             raise ArchiveTooBig(f"repository is too big: more than {MAX_FILES} files")
+
         try:
             files[path] = (read() or b"").decode(
                 "utf-8", "strict" if data else "replace"
             )
         except UnicodeDecodeError:
             return  # a binary data file: left out
+
         kept += len(files[path])
         if kept > MAX_TEXT:
             raise ArchiveTooBig(
@@ -1234,6 +1398,7 @@ def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]
             for info in infos:
                 if not info.is_dir() and info.file_size <= _MAX_FILE:
                     add(info.filename, lambda info=info: archive.read(info))
+
         return files
 
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as archive:
@@ -1245,6 +1410,7 @@ def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]
                     member.name,
                     lambda m=member: (f := archive.extractfile(m)) and f.read(),
                 )
+
     return files
 
 

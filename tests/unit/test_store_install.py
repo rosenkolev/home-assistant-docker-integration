@@ -101,8 +101,9 @@ async def test__install_makes_the_data_folders_for_the_app_user(tmp_path, monkey
     monkeypatch.setattr(
         apps_module.os,
         "chmod",
-        lambda p, m: modes.__setitem__(str(p).replace("\\", "/"), m)
-        or real_chmod(p, m),
+        lambda p, m: (
+            modes.__setitem__(str(p).replace("\\", "/"), m) or real_chmod(p, m)
+        ),
     )
     manager.owner = (1000, 1000)
     await manager.async_install_store_app(
@@ -127,6 +128,7 @@ async def test__a_name_that_cant_be_a_folder_is_refused(manager, name, error):
         await manager.async_install_store_app(
             store_app("1.10.0", 3), app_key=name, data=data
         )
+
     assert not manager.client.containers
 
 
@@ -153,6 +155,7 @@ async def test__install_refuses_missing_required_values(manager, tmp_path):
     data = await manager.client.async_fetch()
     with pytest.raises(AppError, match="needs a value for: Admin"):
         await manager.async_install_store_app(app, data=data, values={"ADMIN": " "})
+
     assert not (tmp_path / "apps" / "whoami").exists()
     await manager.async_install_store_app(app, data=data, values={"ADMIN": "me"})
 
@@ -228,6 +231,23 @@ async def test__package_update_keeps_secrets_and_override(manager, tmp_path):
     assert manager.get("whoami").history[0]["version"] == "1.10.0"
 
 
+async def test__packages_of_one_version_have_backups_of_their_own(manager):
+    data = await manager.client.async_fetch()
+    await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
+    for tipi in (4, 5):
+        data = await manager.client.async_fetch()
+        new = store_app("1.10.0", tipi)
+        update = (await manager.async_check_updates(data, {new.id: new}))["whoami"]
+        assert update.latest_version == f"1.10.0 (package {tipi})"
+        await manager.async_update(data.apps["whoami"], update, data)
+
+    # the backup of package 4 is not taken for the one of package 3
+    assert manager.history_versions("whoami") == ["1.10.0 (package 4)", "1.10.0"]
+    data = await manager.client.async_fetch()
+    await manager.async_rollback(data.apps["whoami"], "1.10.0", data)
+    assert manager.get("whoami").store["package_version"] == "3"
+
+
 async def test__install_refuses_port_conflicts(manager):
     manager.client.add_container(
         "other", "nginx", ports=[{"PrivatePort": 80, "PublicPort": 8099, "Type": "tcp"}]
@@ -252,6 +272,7 @@ async def test__install_refuses_a_container_name_in_use(manager, tmp_path):
     data = await manager.client.async_fetch()
     with pytest.raises(AppError, match=r"whoami-web \(image whoami:test\)"):
         await manager.async_install_store_app(named_app("1.10.0", 3), data=data)
+
     assert not (tmp_path / "apps" / "whoami").exists()
     assert len(manager.client.containers) == 1
 
@@ -270,6 +291,7 @@ async def test__update_refuses_a_container_name_in_use_before_any_change(
 
     with pytest.raises(AppError, match=r"whoami-web \(image nginx, app web\)"):
         await manager.async_update(data.apps["whoami"], update, data)
+
     assert (tmp_path / "apps" / "whoami" / "compose.yaml").read_text("utf-8") == compose
     assert not manager.get("whoami").history
 
@@ -320,6 +342,7 @@ async def test__failed_install_leaves_nothing_behind(manager, tmp_path, monkeypa
     async def start_fails(id, name):
         if name == "start":
             raise DockerError(500, "port is already allocated")
+
         await action(id, name)
 
     monkeypatch.setattr(docker, "async_container_action", start_fails)
@@ -380,6 +403,7 @@ async def test__failed_reinstall_keeps_the_settings_of_the_app(manager):
     data = await manager.client.async_fetch()
     with pytest.raises(AppError, match="8099"):
         await manager.async_install_store_app(store_app("1.11.0", 4), data=data)
+
     assert manager.history_versions("whoami") == ["1.10.0"]
     assert manager.get("whoami").store["version"] == "1.11.0"
 
@@ -450,6 +474,7 @@ async def test__install_never_writes_a_folder_of_someone_else(manager, tmp_path)
     message = "`.*/apps/whoami` has files that were not installed from an app store"
     with pytest.raises(AppError, match=message):
         await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
+
     assert compose.read_text() == "mine"
     assert sorted(p.name for p in compose.parent.iterdir()) == ["compose.yaml"]
 
@@ -501,6 +526,7 @@ async def test__failed_reinstall_keeps_the_folder(manager, tmp_path, monkeypatch
     monkeypatch.setattr(manager, "_async_apply", apply_fails)
     with pytest.raises(AppError, match="no space left"):
         await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
+
     assert (tmp_path / "apps" / "whoami" / ".env").exists()
 
 
@@ -555,6 +581,7 @@ async def test__install_refuses_a_data_folder_with_files_of_someone_else(
 
     with pytest.raises(AppError, match="already has files"):
         await manager.async_install_store_app(store_app("1.10.0", 3), data=data)
+
     assert (mine / "photos.db").read_text() == "mine"
     assert not (tmp_path / "apps" / "whoami").exists()
 
@@ -622,6 +649,7 @@ async def test__uninstall_refuses_to_delete_unmounted_data(manager, tmp_path):
 
     with pytest.raises(AppError, match="not mounted"):
         await manager.async_uninstall(data.apps["whoami"], data, remove_data=True)
+
     assert manager.client.containers  # nothing was removed
 
 
@@ -658,10 +686,11 @@ async def test__check_ports_suggests_a_free_web_port(manager):
 
 def test__host_ports_in_use_sees_listening_sockets():
     with socket.socket() as listener:
-        listener.bind(("0.0.0.0", 0))  # noqa: S104
+        listener.bind(("0.0.0.0", 0))
         listener.listen()
         taken = listener.getsockname()[1]
         assert host_ports_in_use({taken}) == {taken}
+
     assert host_ports_in_use({taken}) == set()
 
 
@@ -744,6 +773,7 @@ async def test__set_volumes_adds_and_removes_folders(manager, tmp_path):
     data = await manager.client.async_fetch()
     with pytest.raises(AppError, match="come with the app"):
         await manager.async_set_volumes(app, "whoami", [mounts[1]], data)
+
     await manager.async_set_volumes(app, "whoami", [mounts[0]], data)
     override = (tmp_path / "apps" / "whoami" / "compose.override.yaml").read_text(
         encoding="utf-8"
@@ -767,6 +797,7 @@ async def test__set_volumes_uses_docker_volumes_and_refuses_system_paths(
         await manager.async_set_volumes(
             app, "whoami", [*mounts, {"source": "/proc", "target": "/p"}], data
         )
+
     await manager.async_set_volumes(
         app,
         "whoami",
@@ -848,6 +879,7 @@ async def test__install_asks_before_giving_access_to_the_host(manager):
     ]
     with pytest.raises(HostAccessError, match="asks for access to the host"):
         await manager.async_install_store_app(app, data=data)
+
     assert not manager.client.containers
 
     await manager.async_install_store_app(app, data=data, allow_host_access=True)
@@ -915,10 +947,10 @@ async def test__data_files_with_a_generated_password_are_private(manager, monkey
     monkeypatch.setattr(
         apps_module,
         "write_text",
-        lambda path, text, private=False, owner=None: calls.append(
-            (path.replace("\\", "/").rsplit("/", 1)[-1], private, owner)
-        )
-        or real(path, text, private, owner),
+        lambda path, text, private=False, owner=None: (
+            calls.append((path.replace("\\", "/").rsplit("/", 1)[-1], private, owner))
+            or real(path, text, private, owner)
+        ),
     )
     manager.owner = (1000, 1000)
     app = store_app("1.10.0", 3)
@@ -934,10 +966,10 @@ async def test__data_files_with_a_typed_password_are_private(manager, monkeypatc
     monkeypatch.setattr(
         apps_module,
         "write_text",
-        lambda path, text, private=False, owner=None: calls.append(
-            (path.replace("\\", "/").rsplit("/", 1)[-1], private)
-        )
-        or real(path, text, private, owner),
+        lambda path, text, private=False, owner=None: (
+            calls.append((path.replace("\\", "/").rsplit("/", 1)[-1], private))
+            or real(path, text, private, owner)
+        ),
     )
     fields = [
         *CONFIG["form_fields"],
@@ -964,6 +996,7 @@ async def test__install_is_refused_when_the_app_asks_more_than_shown(manager):
         await manager.async_install_store_app(
             app, data=data, allow_host_access=True, allowed_access=shown
         )
+
     assert not manager.client.containers
     await manager.async_install_store_app(
         app,
@@ -984,6 +1017,7 @@ async def test__allowing_an_update_is_refused_when_it_asks_more_than_shown(manag
         await manager.async_allow_access(
             "whoami", new, ["Full control of Docker (/var/run/docker.sock)"]
         )
+
     assert manager.get("whoami").store["access"] == []
 
 
@@ -1003,6 +1037,7 @@ async def test__values_that_would_add_lines_to_env_are_refused(
         await manager.async_install_store_app(
             store_app("1.10.0", 3), values=values, data=data
         )
+
     assert not (tmp_path / "apps" / "whoami").exists()
     assert not manager.client.containers
 
@@ -1023,14 +1058,15 @@ async def test__update_check_renders_store_apps_off_the_loop(manager, monkeypatc
     on_loop = []
 
     def watched_render(*args, **kwargs):
-        on_loop.append("new_access" not in jobs[-1:])
+        # in a job: the access check, or the list of changed services
+        on_loop.append(jobs[-1:] not in (["new_access"], ["images"]))
         return render(*args, **kwargs)
 
     monkeypatch.setattr(manager, "_render", watched_render)
     new = store_app("1.11.0", 4)
     await manager.async_check_updates(data, {new.id: new})
-    assert "new_access" in jobs
-    assert on_loop == [False]
+    assert {"new_access", "images"} <= set(jobs)
+    assert on_loop == [False, False]
 
 
 async def test__install_and_its_dialog_render_off_the_loop(manager, monkeypatch):

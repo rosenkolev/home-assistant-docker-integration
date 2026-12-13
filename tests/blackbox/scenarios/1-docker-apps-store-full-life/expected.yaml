@@ -1,0 +1,174 @@
+- step: install v1 wiki
+  dialog:
+    web_port: 8099
+    requested_web_port: 8099
+    ports:
+    - 8099
+  containers:
+    wiki-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      mounts:
+      - /srv/data/wiki/data:/data:rw
+      environment:
+        SECRET: <secret>
+        TITLE: Team wiki
+      restart: unless-stopped
+    wiki-worker-1:
+      image: alpine:3.20
+      state: running
+      restart: unless-stopped
+  files:
+    apps/wiki/.env:
+      APP_DATA_DIR: /srv/data/wiki
+      APP_PORT: '8099'
+      PGID: '1000'
+      PUID: '1000'
+      SECRET: <secret>
+      TITLE: '''Team wiki'''
+      TZ: Europe/Sofia
+    apps/wiki/compose.override.yaml:
+      services:
+        search:
+          profiles:
+          - 'off'
+    apps/wiki/compose.yaml:
+      name: wiki
+      services:
+        web:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+          environment:
+            TITLE: ${TITLE}
+            SECRET: ${SECRET}
+          volumes:
+          - ${APP_DATA_DIR}/data:/data
+        worker:
+          image: alpine:3.20
+          restart: unless-stopped
+          command: sleep infinity
+        search:
+          image: busybox:1.36
+          command: sleep infinity
+          x-docker-apps:
+            optional: true
+  history: {}
+- step: environment wiki web
+  containers:
+    wiki-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      mounts:
+      - /srv/data/wiki/data:/data:rw
+      environment:
+        LANG: bg
+        SECRET: <secret>
+        TITLE: Team wiki
+      restart: unless-stopped
+    wiki-worker-1: unchanged
+  files:
+    apps/wiki/.env: unchanged
+    apps/wiki/compose.override.yaml:
+      services:
+        search:
+          profiles:
+          - 'off'
+        web:
+          environment:
+            LANG: bg
+    apps/wiki/compose.yaml: unchanged
+  history: unchanged
+- step: volumes wiki web
+  containers:
+    wiki-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      mounts:
+      - /srv/data/wiki/data:/data:rw
+      - /srv/media:/media:ro
+      environment:
+        LANG: bg
+        SECRET: <secret>
+        TITLE: Team wiki
+      restart: unless-stopped
+    wiki-worker-1: unchanged
+  files:
+    apps/wiki/.env: unchanged
+    apps/wiki/compose.override.yaml:
+      services:
+        search:
+          profiles:
+          - 'off'
+        web:
+          environment:
+            LANG: bg
+          volumes:
+          - /srv/media:/media:ro
+    apps/wiki/compose.yaml: unchanged
+  history: unchanged
+- step: check v2 wiki
+  update:
+    available: true
+    installed: 1.10.0
+    latest: 1.10.0 (package 2)
+    changes:
+    - 'metrics: - -> 1.37'
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: update v2 wiki
+  containers:
+    wiki-metrics-1:
+      image: busybox:1.37
+      state: running
+      restart: unless-stopped
+    wiki-web-1: unchanged
+    wiki-worker-1: unchanged
+  files:
+    apps/wiki/.env: unchanged
+    apps/wiki/compose.override.yaml: unchanged
+    apps/wiki/compose.yaml:
+      name: wiki
+      services:
+        web:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+          environment:
+            TITLE: ${TITLE}
+            SECRET: ${SECRET}
+          volumes:
+          - ${APP_DATA_DIR}/data:/data
+        worker:
+          image: alpine:3.20
+          restart: unless-stopped
+          command: sleep infinity
+        search:
+          image: busybox:1.36
+          command: sleep infinity
+          x-docker-apps:
+            optional: true
+        metrics:
+          image: busybox:1.37
+          restart: unless-stopped
+          command: sleep infinity
+  history:
+    wiki:
+    - 1.10.0
+- step: check v2 wiki
+  update:
+    available: false
+    installed: 1.10.0
+    latest: 1.10.0
+  containers: unchanged
+  files: unchanged
+  history: unchanged

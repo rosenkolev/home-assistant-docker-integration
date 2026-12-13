@@ -39,6 +39,7 @@ def duration(value: Any) -> int:
     match = _DURATION.match(str(value).strip()) if not isinstance(value, bool) else None
     if not match:
         raise vol.Invalid(f"'{value}' is not a duration like 30s, 5m or 1h")
+
     return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2] or "s"]
 
 
@@ -47,6 +48,7 @@ def _path(value: Any) -> str:
     text = str(value).strip()
     if not text.startswith("/") or text.startswith("//"):
         raise vol.Invalid(f"'{value}' is not a path starting with /")
+
     return text
 
 
@@ -54,6 +56,7 @@ def _below(low: str, high: str, message: str):
     def check(spec: dict) -> dict:
         if spec[low] >= spec[high]:
             raise vol.Invalid(message)
+
         return spec
 
     return check
@@ -62,6 +65,7 @@ def _below(low: str, high: str, message: str):
 def _host_port(value: str) -> str:
     if not 1 <= int(value.rsplit(":", 1)[1]) <= 65535:
         raise vol.Invalid(f"'{value}' has no port between 1 and 65535")
+
     return value
 
 
@@ -69,6 +73,7 @@ def _env_name(value: Any) -> str:
     text = str(value)
     if not _ENV_NAME.match(text):
         raise vol.Invalid(f"'{value}' is not a variable name")
+
     return text
 
 
@@ -81,10 +86,12 @@ def _body(value: Any) -> Any:
                 raise vol.Invalid(
                     f'key {key!r} is not text: quote it, for example "on"'
                 )
+
             _body(item)
     elif isinstance(value, list):
         for item in value:
             _body(item)
+
     return value
 
 
@@ -93,8 +100,10 @@ def _text(value: Any) -> str:
     are not translated)."""
     if isinstance(value, dict):
         value = english(value)
+
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise vol.Invalid("must be text")
+
     return str(value)
 
 
@@ -102,6 +111,7 @@ def _number(value: Any) -> float:
     number = float(value)
     if not math.isfinite(number):
         raise vol.Invalid(f"'{value}' is not a number")
+
     return number
 
 
@@ -227,6 +237,7 @@ def _requirement(item: Any) -> dict:
     """An app or a port; checked by its key, so an error names the real problem."""
     if isinstance(item, dict) and "port" in item:
         return _REQUIRE_PORT(item)
+
     return _REQUIRE_APP(item)
 
 
@@ -342,6 +353,7 @@ def parse_definition(compose: Any) -> AppDefinition:
     definition = AppDefinition()
     if not isinstance(compose, dict):
         return definition
+
     top = compose.get(KEY)
     top = top if isinstance(top, dict) else {}
     definition.info = {
@@ -359,11 +371,13 @@ def parse_definition(compose: Any) -> AppDefinition:
         except vol.Invalid as err:
             definition.problems.append(_error(f"services.{name}", err))
             service = _SERVICE({})
+
         if service["enabled"] is False and not service["optional"]:
             definition.problems.append(
                 f"services.{name}: a service that is not optional can't be off"
             )
             service["enabled"] = True
+
         profiled = bool(spec.get("profiles"))
         definition.services[str(name)] = ServiceDefinition(
             description=english(service.get("description")),
@@ -399,26 +413,31 @@ def parse_definition(compose: Any) -> AppDefinition:
     if not isinstance(entities, dict):
         definition.problems.append("entities: must be a mapping of key: entity")
         entities = {}
+
     for key, spec in entities.items():
         key = str(key)
         where = f"entities.{key}"
         if not _ENTITY_KEY.match(key):
             definition.problems.append(f"{where}: use a-z, 0-9 and _ in the key")
             continue
+
         platform = spec.get("platform") if isinstance(spec, dict) else None
         if not isinstance(platform, str) or platform not in _ENTITY_SCHEMAS:
             definition.problems.append(
                 f"{where}: platform must be one of {', '.join(PLATFORMS)}"
             )
             continue
+
         try:
             checked = _ENTITY_SCHEMAS[platform](spec)
         except vol.Invalid as err:
             definition.problems.append(_error(where, err))
             continue
+
         if "value" in checked and not (definition.http and definition.http.poll):
             definition.problems.append(f"{where}: a value needs `http.poll`")
             continue
+
         definition.entities[key] = EntityDefinition(
             key=key,
             **{
@@ -426,9 +445,11 @@ def parse_definition(compose: Any) -> AppDefinition:
                 for k, v in checked.items()
             },
         )
+
     if definition.entities and definition.http is None:
         # buttons alone need no poll, but the http block names the port
         definition.http = HttpDefinition()
+
     return definition
 
 
@@ -442,8 +463,10 @@ def value_at(data: Any, path: str) -> Any:
             data = data[index] if -len(data) <= index < len(data) else None
         else:
             return None
+
         if data is None:
             return None
+
     return data
 
 
@@ -452,12 +475,16 @@ def render_body(body: Any, value: Any = None) -> Any:
     `{value}` becomes the value itself, so numbers stay numbers in JSON."""
     if isinstance(body, dict):
         return {k: render_body(v, value) for k, v in body.items()}
+
     if isinstance(body, list):
         return [render_body(v, value) for v in body]
+
     if isinstance(body, str) and value is not None:
         if body == "{value}":
             return value
+
         return body.replace("{value}", str(value))
+
     return body
 
 
@@ -469,13 +496,16 @@ def requirement_loops(requires: dict[str, list[str]]) -> list[str]:
         for nxt in requires.get(start, []):
             if nxt == target:
                 return True
+
             if nxt not in seen:
                 seen.add(nxt)
                 if reaches(nxt, target, seen):
                     return True
+
         return False
 
     for app in requires:
         if reaches(app, app, set()):
             looping.append(app)
+
     return sorted(looping)
