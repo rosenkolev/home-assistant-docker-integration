@@ -478,6 +478,10 @@ const STYLE = `
   }
 `;
 
+// an error's text: an Error, Home Assistant's { code, message }, or a
+// connection's { error: { code, message } }
+const errorText = (err) => err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
+
 class DockerAppsPanel extends HTMLElement {
   constructor() {
     super();
@@ -578,7 +582,7 @@ class DockerAppsPanel extends HTMLElement {
       const result = await this._hass.callService(DOMAIN, service, data, undefined, false, response);
       return response ? result?.response : result;
     } catch (err) {
-      this._toast(err.message || String(err));
+      this._toast(errorText(err));
       err.notified = true;
       throw err;
     }
@@ -589,7 +593,7 @@ class DockerAppsPanel extends HTMLElement {
   }
 
   _showError(err) {
-    if (!err.notified) this._toast(err.message || String(err));
+    if (!err.notified) this._toast(errorText(err));
   }
 
   async _load() {
@@ -616,11 +620,12 @@ class DockerAppsPanel extends HTMLElement {
       if (seq !== this._loadSeq) return;
       // while Home Assistant starts, the connection drops (a bare error code) or
       // Docker Apps isn't loaded yet: keep loading and try again
-      if (typeof err === "number" || err.code === "unknown_command") {
+      // (a lost connection rejects with { error: { code: 3 } })
+      if (typeof err === "number" || err.code === "unknown_command" || err.error?.code === 3) {
         this._loadLater(() => this._load(), RETRY_MS);
         return;
       }
-      this._error = err.message || String(err);
+      this._error = errorText(err);
     }
     this._renderMain();
   }
@@ -2027,7 +2032,7 @@ class DockerAppsPanel extends HTMLElement {
         );
       } catch (err) {
         // for example a container removed meanwhile
-        if (gen === this._logGen) output.textContent = `[error] ${err.message || String(err)}\n`;
+        if (gen === this._logGen) output.textContent = `[error] ${errorText(err)}\n`;
         return;
       }
       // another container was chosen, or the dialog closed, while subscribing
