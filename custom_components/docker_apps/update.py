@@ -105,11 +105,7 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
     def release_url(self) -> str | None:
         update = self._update
         if update and update.store_app:
-            return (
-                update.release_url
-                or update.store_app.source
-                or update.store_app.website
-            )
+            return update.store_app.source or update.store_app.website
 
         return None
 
@@ -135,9 +131,10 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
             lines.append(f"**{update.store_app.name} {update.latest_version}**")
             if update.release_notes:
                 lines += ["", update.release_notes]
-
-            if update.release_url:
-                lines += ["", f"[Release notes]({update.release_url})"]
+            else:
+                lines += ["", "No release notes for this update."]
+                if page := update.store_app.website or update.store_app.source:
+                    lines[-1] += f" [Open the app's web page]({page})"
 
         if update.blocked:
             lines += [f"**On hold:** {update.blocked}", ""]

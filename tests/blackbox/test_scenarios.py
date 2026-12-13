@@ -27,7 +27,7 @@ given.yaml:
       v2:                      # v1 with these texts replaced in its files (each
         from: v1               # must be there), and maybe files added or replaced
         replace: {"whoami:v1.10.0": "whoami:v1.10.1", "revision: 1": "revision: 2"}
-        files: {Apps/a/CHANGELOG.md: "..."}
+        files: {Apps/a/icon.svg: "..."}
     registry:                  # tags the registries have
       traefik/whoami: [v1.10.0, v1.10.1]
     host:                      # containers running before the first step
@@ -347,9 +347,8 @@ def offer(update) -> dict:
             # the user's image instead of the store's (its version)
             "held": {s.service: s.held for s in update.services if s.held},
             "upstream": update.upstream,
-            # what's new: the store's notes, else its changelog; its link
+            # what's new: the store's notes
             "notes": update.release_notes,
-            "link": update.release_url,
             "blocked": update.blocked,
             "error": update.error,
         },

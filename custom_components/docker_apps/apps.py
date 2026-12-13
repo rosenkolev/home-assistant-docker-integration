@@ -432,10 +432,8 @@ class AppUpdate:
     # a store app: {service: newer tag in the registry}, not in the store yet; shown
     # only, as the store updates the app
     upstream: dict[str, str] = field(default_factory=dict)
-    # what's new in a store update: the store's notes, else the app's changelog
+    # what's new in a store update: the store's notes, else those at its release_url
     release_notes: str | None = None
-    # the store's page about the new version
-    release_url: str | None = None
 
     @property
     def targets(self) -> list[ServiceUpdate]:
@@ -1261,19 +1259,12 @@ class AppManager:
                     app_key, data, update
                 )
                 if latest != installed:
-                    package = str(store.get("package_version") or "")
                     try:
-                        update.release_notes, update.release_url = release_notes(
-                            store_app,
-                            version,
-                            int(package)
-                            if store.get("revision") and package.isdigit()
-                            else None,
-                        )
+                        update.release_notes = await release_notes(store_app, self.http)
                     except Exception as err:  # noqa: BLE001
                         # notes are extra: without them the update is the same
                         _LOGGER.debug("Release notes of %s left out: %s", app_key, err)
-                        update.release_notes = update.release_url = None
+                        update.release_notes = None
 
             if store_app and latest != installed:
                 try:

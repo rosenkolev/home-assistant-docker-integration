@@ -15,6 +15,7 @@
   "words": [
     "aarch",
     "automations",
+    "autouse",
     "blackbox",
     "casaos",
     "charliermarsh",
@@ -25,6 +26,8 @@
     "domainname",
     "dynsec",
     "filebrowser",
+    "Forgejo",
+    "Gitea",
     "HACS",
     "haspopup",
     "hass",

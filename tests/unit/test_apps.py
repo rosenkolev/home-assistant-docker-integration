@@ -836,8 +836,7 @@ async def test__store_update_gets_release_notes(setup, monkeypatch):
         "2",
         compose=COMPOSE,
         has_revision=True,
-        release_url="https://example.com/immich/v2.2.0",
-        changelog="## v2.2.0\n- From the store\n\n## v2.1.0\n- Old",
+        release_notes="## v2.2.0\n- From the store",
     )
 
     async def check():
@@ -846,7 +845,6 @@ async def test__store_update_gets_release_notes(setup, monkeypatch):
 
     update = await check()
     assert update.release_notes == "## v2.2.0\n- From the store"
-    assert update.release_url == "https://example.com/immich/v2.2.0"
 
     # a notes step that breaks leaves the notes out, nothing else
     def broken(*args):
@@ -854,6 +852,6 @@ async def test__store_update_gets_release_notes(setup, monkeypatch):
 
     monkeypatch.setattr(apps_module, "release_notes", broken)
     update = await check()
-    assert (update.release_notes, update.release_url) == (None, None)
+    assert update.release_notes is None
     assert update.has_update and update.latest_version == "v2.2.0"
     assert update.error is None

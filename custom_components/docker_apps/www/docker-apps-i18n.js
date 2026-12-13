@@ -156,7 +156,8 @@ export const TRANSLATIONS = {
     // update dialog
     "Update {name}": "Обновяване на {name}",
     "Release notes": "Бележки по версията",
-    "Read the release notes": "Прочетете бележките по версията",
+    "No release notes for this update.": "Няма бележки за тази версия.",
+    "Open the app's web page": "Отворете страницата на приложението",
     "What changes": "Какво се променя",
     "Service": "Услуга",
     "Background": "Фоново",

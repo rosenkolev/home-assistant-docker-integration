@@ -1,6 +1,6 @@
 # Installed from a store without versions; the store moves to an older image;
 # the store adds versions and revisions; a new version with matching images and
-# release notes from the app's CHANGELOG.md; a new package of the same version.
+# release notes; a new package of the same version.
 stores:
   plain:
     kind: docker_apps
@@ -37,32 +37,12 @@ stores:
     replace:
       'whoami:v1.10.1': 'whoami:v1.10.2'
       'version: "1.10.1"': 'version: "1.10.2"'
-      "  revision: 1\n": "  revision: 1\n  release_url: https://example.com/pair/1.10.2\n"
-    files:
-      Apps/pair/CHANGELOG.md: |
-        # Changelog
-
-        ## 1.10.2
-        ### Fixed
-        - Faster answers
-
-        ## 1.10.1
-        - First versioned package
+      "  revision: 1\n": "  revision: 1\n  release_notes: Faster answers\n  release_url: https://example.com/pair/1.10.2\n"
   repackaged:
     from: newer
     replace:
       "      - ${APP_PORT}:80\n": "      - ${APP_PORT}:80\n    environment:\n      GREETING: hello\n"
-      "  revision: 1\n  release_url: https://example.com/pair/1.10.2\n": "  revision: 2\n"
-    files:
-      Apps/pair/CHANGELOG.md: |
-        # Changelog
-
-        ## 1.10.2 (package 2)
-        - Web says hello
-
-        ## 1.10.2
-        ### Fixed
-        - Faster answers
+      "  revision: 1\n  release_notes: Faster answers\n  release_url: https://example.com/pair/1.10.2\n": "  revision: 2\n  release_notes: Web says hello\n"
 steps:
 - install:
     store: plain

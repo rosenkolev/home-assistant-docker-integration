@@ -99,19 +99,15 @@ A change to `compose.yaml` reaches users as an update when `revision` goes up; t
 
 ## Release notes
 
-The update dialog shows what's new:
+The update dialog shows `release_notes` from `x-docker-apps`, else the notes read from `release_url`: a release of a git host's API (GitHub, Gitea or Forgejo give its `body`, GitLab its `description`), or a raw text file such as a `CHANGELOG.md`, shown as it is. A web page gives no notes.
 
-* `release_notes` in `x-docker-apps`, else
-* `CHANGELOG.md` next to the app's compose file: the sections after the installed version, up to the new one. A heading names the version, and a new package of the same version adds its `revision`:
+```yaml
+x-docker-apps:
+  release_notes: The default country is now US. Installs that set one keep it.
+  # or
+  release_url: https://api.github.com/repos/me/wiki/releases/tags/v{version}
+```
 
-  ```markdown
-  ## 3.1.0 (package 2)
-  - The default country is now US. Installs that set one keep it.
+`{version}` in `release_url` becomes the app's `version`, so the notes are of the version the update installs.
 
-  ## 3.1.0
-  - First version
-  ```
-
-* and a link to `release_url` in `x-docker-apps`, when it is set.
-
-Notes that can't be read are left out; the update is the same without them.
+Without them the dialog says there are no release notes and links to the app's `website` or `source`. Notes that can't be read are left out; the update is the same without them.

@@ -21,7 +21,7 @@ import tarfile
 import unicodedata
 import zipfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 import yaml
 
@@ -82,15 +82,6 @@ def compare_releases(a: str | None, b: str | None) -> int | None:
     return (first > second) - (first < second)
 
 
-CHANGELOG = "CHANGELOG.md"
-_MAX_CHANGELOG = 64 * 1024
-
-
-def _changelog(files: dict[str, str], folder: str) -> str | None:
-    text = files.get(f"{folder}/{CHANGELOG}" if folder else CHANGELOG)
-    return text[:_MAX_CHANGELOG] if text and text.strip() else None
-
-
 @dataclass
 class StoreApp:
     id: str
@@ -127,8 +118,6 @@ class StoreApp:
     translations: dict[str, dict[str, str]] = field(default_factory=dict)
     # package_version is x-docker-apps.revision: a number raised with each change
     has_revision: bool = False
-    # the CHANGELOG.md next to the app in its repository
-    changelog: str | None = None
 
     def text(self, name: str, language: str | None) -> str | None:
         """A text (name, tagline, ...) in a Home Assistant language, else English."""
@@ -145,13 +134,14 @@ class StoreApp:
         if not with_compose:
             data.pop("compose")
             data.pop("files")
-            data.pop("changelog")
 
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> StoreApp:
-        data = dict(data)
+        # a catalog saved by another version: fields it doesn't know are left out
+        known = {f.name for f in fields(cls)}
+        data = {k: v for k, v in data.items() if k in known}
         data["variables"] = [StoreVariable(**v) for v in data.get("variables") or []]
         return cls(**data)
 
@@ -1026,9 +1016,6 @@ class StoreParser:
                 continue
 
             ids.add(app.id)
-            app.changelog = _changelog(
-                files, path.rsplit("/", 1)[0] if "/" in path else ""
-            )
             apps.append(app)
 
         return apps
@@ -1093,7 +1080,6 @@ class RuntipiParser(StoreParser):
                 if raw_url:
                     app.icon = f"{raw_url}/{folder}/metadata/logo.jpg"
 
-                app.changelog = _changelog(files, folder)
                 apps.append(app)
 
         return apps
@@ -1365,8 +1351,7 @@ def _read_archive(raw: bytes | bytearray, parser: StoreParser) -> dict[str, str]
         data = parser.keeps(parts)
         # the store's own file only at the top: an app may have one of its own
         info = len(parts) == 1 and path in parser.info_files
-        changelog = len(parts) > 1 and parts[-1] == CHANGELOG
-        if parts[-1] not in parser.files and not data and not info and not changelog:
+        if parts[-1] not in parser.files and not data and not info:
             return
 
         if len(files) >= MAX_FILES:

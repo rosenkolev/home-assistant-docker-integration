@@ -1009,21 +1009,10 @@ def test__english_is_the_default_text_unless_its_country_is_given():
     assert pick_translation(texts, "de-AT") == "Farbe"
 
 
-def test__archive_keeps_the_changelog_of_each_app():
-    raw = _tar(
-        {
-            "store-main/Apps/one/compose.yaml": DOCKER_APPS_MIN.format(id="one"),
-            "store-main/Apps/one/CHANGELOG.md": "## 1.0.0\n- First",
-            "store-main/Apps/two/compose.yaml": DOCKER_APPS_MIN.format(id="two"),
-            "store-main/CHANGELOG.md": "the store's own",
-        }
-    )
-    apps = {a.app_id: a for a in parse_archive(raw, KIND_DOCKER_APPS, "r")}
-    assert apps["one"].changelog == "## 1.0.0\n- First"
-    assert apps["two"].changelog is None
-    # kept in the catalog, but not sent with the app list
-    assert "changelog" not in apps["one"].as_dict(with_compose=False)
-    assert StoreApp.from_dict(apps["one"].as_dict()).changelog == "## 1.0.0\n- First"
+def test__a_saved_app_with_unknown_fields_still_loads():
+    app = parse_docker_apps_compose(DOCKER_APPS_MIN.format(id="one"), "r", "one")
+    saved = {**app.as_dict(), "changelog": "## 1.0.0", "later_field": 1}
+    assert StoreApp.from_dict(saved) == app
 
 
 DOCKER_APPS_MIN = """services:

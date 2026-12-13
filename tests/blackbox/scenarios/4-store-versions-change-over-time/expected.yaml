@@ -60,12 +60,7 @@
     latest: 1.10.2
     changes:
     - 'web: v1.10.1 -> v1.10.2'
-    notes: '## 1.10.2
-
-      ### Fixed
-
-      - Faster answers'
-    link: https://example.com/pair/1.10.2
+    notes: Faster answers
   containers: unchanged
   files: unchanged
   history: unchanged
@@ -109,9 +104,7 @@
     available: true
     installed: 1.10.2
     latest: 1.10.2 (package 2)
-    notes: '## 1.10.2 (package 2)
-
-      - Web says hello'
+    notes: Web says hello
   containers: unchanged
   files: unchanged
   history: unchanged

@@ -186,14 +186,19 @@ def ws_state(
                         "new_access": update.new_access,
                         "store": bool(update.store_app),
                         # the store's own text in the user's language, else
-                        # the app's changelog
+                        # the notes read from its release_url
                         "release_notes": (
                             update.store_app.text("release_notes", language)
                             if update.store_app
                             else None
                         )
                         or update.release_notes,
-                        "release_url": update.release_url,
+                        # where to read more when the store has no notes
+                        "homepage": (
+                            update.store_app.website or update.store_app.source
+                            if update.store_app
+                            else None
+                        ),
                         "changes": [
                             {
                                 "service": s.service,

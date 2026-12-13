@@ -1392,9 +1392,9 @@ class DockerAppsPanel extends HTMLElement {
       .join("");
     const body = `
       <div class="versions"><span class="from mono">${esc(update.installed)}</span>${icon("arrow-right")}<span class="to mono">${esc(update.latest)}</span></div>
-      ${update.store && (update.release_notes || update.release_url) ? `<h3>${t("Release notes")}</h3>` : ""}
+      ${update.store ? `<h3>${t("Release notes")}</h3>` : ""}
+      ${update.store && !update.release_notes ? `<div class="muted">${t("No release notes for this update.")}${update.homepage ? ` <a href="${esc(update.homepage)}" target="_blank" rel="noopener noreferrer">${t("Open the app's web page")} ${icon("open-in-new")}</a>` : ""}</div>` : ""}
       ${update.store && update.release_notes ? `<div class="md" id="release-notes"></div>` : ""}
-      ${update.store && update.release_url ? `<a href="${esc(update.release_url)}" target="_blank" rel="noopener noreferrer">${t("Read the release notes")} ${icon("open-in-new")}</a>` : ""}
       ${changes ? `<h3>${t("What changes")}</h3><div class="scroll"><table><tr><th>${t("Service")}</th><th>${t("Now")}</th><th></th><th>${t("New")}</th></tr>${changes}</table></div>` : ""}
       ${kept ? `<h3>${t("Stays as it is")}</h3><ul class="list">${kept}</ul>` : ""}
       ${app.containers.some((c) => c.is_self) ? `<div class="muted">${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</div>` : ""}`;

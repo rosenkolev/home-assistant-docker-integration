@@ -68,7 +68,7 @@ For a managed app:
 * **Home Assistant itself:** a short-lived container from the new Home Assistant image finishes the update and removes itself. Its update restarts Home Assistant, so it runs alone: not while other apps change, and other apps wait until it is done.
 * **Side by side:** other apps update at the same time (also with **Update all**); one app runs one operation at a time.
 * **Skip:** skip an app update in the panel or in **Settings > Updates** (both show the same); an untracked service update can be skipped in the panel. A newer version is offered again.
-* **Store apps** are updated by their store, as one package. A service whose image you set in `compose.override.yaml` keeps it; it shows **Your version · store has …**. A newer image that the store hasn't adopted yet shows as **… upstream**, for information: it comes with a store update. The update dialog shows the release notes: the store's `release_notes`, else the app's `CHANGELOG.md` in its store, and a link to the store's `release_url`.
+* **Store apps** are updated by their store, as one package. A service whose image you set in `compose.override.yaml` keeps it; it shows **Your version · store has …**. A newer image that the store hasn't adopted yet shows as **… upstream**, for information: it comes with a store update. The update dialog shows the store's `release_notes`, else the notes read from its `release_url` (a release of GitHub's or GitLab's API, or a text file).
 
 ## App stores
 
