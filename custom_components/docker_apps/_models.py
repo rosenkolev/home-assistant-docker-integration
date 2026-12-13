@@ -121,6 +121,7 @@ class DockerData:
         app = self.apps.get(app_key)
         if app is None:
             return []
+
         return [self.containers[k] for k in app.container_keys if k in self.containers]
 
 

@@ -99,4 +99,5 @@ async def test__too_many_requests_twice_should_fail(sleeps):
 
     with pytest.raises(RegistryError, match="429"):
         await RegistryClient(session).async_tags("ghcr.io/x/y:v1")
+
     assert sleeps == [_registry.RETRY_SECONDS]

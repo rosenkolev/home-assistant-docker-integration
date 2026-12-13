@@ -36,8 +36,9 @@ def test__a_private_file_is_never_readable_by_others(tmp_path, monkeypatch):
     monkeypatch.setattr(
         _paths.os,
         "open",
-        lambda path, flags, mode=0o777: opened.append(mode)
-        or real_open(path, flags, mode),
+        lambda path, flags, mode=0o777: (
+            opened.append(mode) or real_open(path, flags, mode)
+        ),
     )
     _paths.write_text(str(tmp_path / ".env"), "A=1\n", private=True)
     assert opened[0] == 0o600  # created closed, not opened up later

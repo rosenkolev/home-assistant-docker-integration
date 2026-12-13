@@ -14,9 +14,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from ._compose import ComposeError
+from ._definition import AppDefinition, parse_definition
 from ._docker_client import DockerError
 from ._models import LABEL_PROJECT, split_image
-from ._definition import AppDefinition, parse_definition
 from ._store import StoreApp, service_notes
 from ._yaml import safe_load
 from .apps import AppError, mqtt_values
@@ -50,6 +50,7 @@ def repository_name(
     """Name of the repository a store app came from; None once it is removed."""
     if not store:
         return None
+
     return runtime.catalog.name(store.get("repo_id"), language)
 
 
@@ -62,6 +63,7 @@ def installed_from(runtime, store: dict | None) -> StoreApp | None:
     """The store app an installed app came from, while its repository lists it."""
     if not store:
         return None
+
     apps = runtime.catalog.apps
     return apps.get(f"{store.get('repo_id')}.{store.get('app_id')}") or next(
         (
@@ -134,9 +136,14 @@ def ws_state(
                     "tracked": tracking[c.service or c.name][1],
                     "latest": su.latest if su and su.has_update else None,
                     "required": bool(su and su.required),
+                    # the store's version, when the user's override pins another
+                    "held": su.held if su else None,
+                    # a newer tag upstream that the store hasn't adopted yet
+                    "upstream": update.upstream.get(c.service) if update else None,
                     "is_self": c.id == manager.self_container_id,
                 }
             )
+
         apps.append(
             {
                 "key": app.key,
@@ -178,8 +185,17 @@ def ws_state(
                         "blocked": update.blocked,
                         "new_access": update.new_access,
                         "store": bool(update.store_app),
+                        # the store's own text in the user's language, else
+                        # the notes read from its release_url
                         "release_notes": (
                             update.store_app.text("release_notes", language)
+                            if update.store_app
+                            else None
+                        )
+                        or update.release_notes,
+                        # where to read more when the store has no notes
+                        "homepage": (
+                            update.store_app.website or update.store_app.source
                             if update.store_app
                             else None
                         ),
@@ -190,6 +206,7 @@ def ws_state(
                                 "current": s.current,
                                 "latest": s.latest,
                                 "required": s.required,
+                                "held": s.held,
                             }
                             for s in update.targets
                         ],
@@ -198,8 +215,11 @@ def ws_state(
                                 "service": s.service,
                                 "image": s.image,
                                 "latest": s.latest if s.has_update else None,
+                                "held": s.held,
                             }
-                            for s in update.kept
+                            # untracked ones, and the user's pinned images
+                            for s in update.services
+                            if s in update.kept or (s.held and not s.has_update)
                         ],
                     }
                     if update
@@ -303,6 +323,7 @@ async def ws_store_app(
     except CatalogError as err:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
+
     detail = app.as_dict(with_compose=False)
     detail.pop("translations")
     # the texts in the user's language, where the store has it; the folder name
@@ -341,6 +362,7 @@ async def ws_store_ports(
     except CatalogError as err:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
+
     connection.send_result(
         msg["id"],
         await runtime.manager.async_check_ports(
@@ -369,6 +391,7 @@ async def ws_app_about(
     if app is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
         return
+
     store = runtime.manager.get(app.key).store or {}
     listed = installed_from(runtime, store)
     repository = runtime.catalog.repositories.get(store.get("repo_id"))
@@ -377,6 +400,7 @@ async def ws_app_about(
         services = await runtime.manager.async_services(app, language)
     except (AppError, ComposeError, OSError):
         services = []  # files that can't be read: the rest is still worth showing
+
     definition = runtime.manager.definitions.get(app.key) or AppDefinition()
     ports = sorted(
         {
@@ -438,6 +462,7 @@ def repository_page(url: str) -> str | None:
     """Web page of a store repository; a GitHub archive link goes to the project."""
     if not url.startswith(("https://", "http://")):
         return None
+
     return re.sub(
         r"^(https://github\.com/[^/]+/[^/]+)/(archive|releases)/.*$", r"\1", url
     )
@@ -461,6 +486,7 @@ async def ws_app_action(
     if runtime.read_only:
         connection.send_error(msg["id"], "read_only", "Docker Apps is read-only")
         return
+
     try:
         await runtime.manager.async_app_action(
             msg["app"], runtime.docker.data, msg["action"]
@@ -468,6 +494,7 @@ async def ws_app_action(
     except (AppError, DockerError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
+
     await runtime.docker.async_refresh()
     connection.send_result(msg["id"])
 
@@ -490,11 +517,13 @@ async def ws_app_services(
     if app is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
         return
+
     try:
         services = await runtime.manager.async_services(app, msg.get("language"))
     except (AppError, ComposeError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
+
     connection.send_result(msg["id"], services)
 
 
@@ -512,11 +541,13 @@ async def ws_app_environment(
     if app is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
         return
+
     try:
         environment = await runtime.manager.async_environment(app)
     except (AppError, ComposeError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
+
     connection.send_result(msg["id"], environment)
 
 
@@ -534,6 +565,7 @@ async def ws_app_volumes(
     if app is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
         return
+
     try:
         volumes = await runtime.manager.async_volumes(app)
         suggestions = await runtime.manager.async_volume_suggestions(
@@ -542,6 +574,7 @@ async def ws_app_volumes(
     except (AppError, ComposeError, DockerError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
+
     connection.send_result(msg["id"], {**volumes, "suggestions": suggestions})
 
 
@@ -563,6 +596,7 @@ async def ws_resources(
             },
         )
         return
+
     client = runtime.client
     try:
         images, volumes, networks = await asyncio.gather(
@@ -571,6 +605,7 @@ async def ws_resources(
     except DockerError as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
+
     used_images = {c.image_id for c in runtime.docker.data.containers.values()}
 
     def resource(item: dict) -> dict:
@@ -638,6 +673,7 @@ def ws_logs_subscribe(
                 container.id, tail=msg["tail"], tty=container.tty
             ):
                 batch.append(line)
+
             flush()
             send({"end": True})
         except Exception as err:  # noqa: BLE001

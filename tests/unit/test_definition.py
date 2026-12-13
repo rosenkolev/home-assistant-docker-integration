@@ -98,6 +98,7 @@ def test__parse_definition_skips_only_what_is_wrong():
     problems = " | ".join(definition.problems)
     for part in ("entities.pair", "entities.Bad Key", "entities.light", "http"):
         assert part in problems
+
     # without a valid poll, entities with a value are left out too
     assert definition.entities == {}
     assert definition.services["speaker"].enabled  # required stays on
@@ -116,6 +117,7 @@ def test__parse_definition_never_raises():
         {"services": ["a", "b"]},
     ):
         assert parse_definition(data).entities == {}
+
     # a platform that is no text (unhashable) is a problem, not a TypeError
     for platform in (["button"], {"button": 1}):
         data = {"x-docker-apps": {"entities": {"a": {"platform": platform}}}}

@@ -59,12 +59,14 @@ def get_runtime(hass: HomeAssistant) -> tuple[DockerAppsConfigEntry, DockerAppsR
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
         raise ServiceValidationError("Docker Apps is not loaded")
+
     return entries[0], entries[0].runtime_data
 
 
 def get_app(runtime: DockerAppsRuntime, app_key: str) -> AppInfo:
     if app := runtime.docker.data.apps.get(app_key):
         return app
+
     raise ServiceValidationError(f"app '{app_key}' not found")
 
 
@@ -72,9 +74,11 @@ def get_container(runtime: DockerAppsRuntime, key: str) -> ContainerInfo:
     containers = runtime.docker.data.containers
     if key in containers:
         return containers[key]
+
     for container in containers.values():
         if key in (container.name, container.short_id, container.id):
             return container
+
     raise ServiceValidationError(f"container '{key}' not found")
 
 
@@ -105,6 +109,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         entry, runtime = get_runtime(hass)
         if runtime.read_only:
             raise ServiceValidationError("Docker Apps is in read-only mode")
+
         return entry, runtime
 
     async def logs(call: ServiceCall) -> ServiceResponse:
@@ -117,6 +122,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             )
         else:
             raise ServiceValidationError("give an app or a container")
+
         return {
             "logs": {
                 c.key: await _call(
@@ -141,11 +147,14 @@ def async_register_services(hass: HomeAssistant) -> None:
             update = (runtime.updates.data or {}).get(app.key)
             if not update or not update.store_app:
                 raise ServiceValidationError(f"{app.key} has no app store update")
+
             await _call(
                 runtime.manager.async_allow_access(app.key, update.store_app, shown)
             )
+
         if changes:
             await runtime.manager.async_configure(app.key, **changes)
+
         await runtime.updates.async_check_now()
 
     async def update_services(call: ServiceCall) -> ServiceResponse:
@@ -160,6 +169,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(str(err)) from err
         except (AppError, DockerError) as err:
             raise HomeAssistantError(str(err)) from err
+
         await runtime.docker.async_refresh()
         await runtime.updates.async_check_now()
         return {"updated": changes}
@@ -168,6 +178,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         _, runtime = get_runtime(hass)
         app = get_app(runtime, call.data[ATTR_APP])
         update = (runtime.updates.data or {}).get(app.key)
+        if update and update.store_app is not None:
+            # its services change with the package; skip the update entity instead
+            raise ServiceValidationError(
+                f"{app.key} is updated as one package from its store"
+            )
+
         versions = {
             s.service: s.latest
             for s in (update.services if update else [])
@@ -175,6 +191,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         }
         if not versions:
             raise ServiceValidationError("these services have no update to skip")
+
         await runtime.manager.async_skip(app.key, versions)
         await runtime.updates.async_check_now()
 
@@ -192,10 +209,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         action = call.service.removeprefix("container_")
         if action == "stop" and container.id == runtime.manager.self_container_id:
             raise ServiceValidationError("Home Assistant can't stop itself")
+
         try:
             runtime.manager.check_alone(container.app_key)
         except AppError as err:
             raise HomeAssistantError(str(err)) from err
+
         await _call(runtime.client.async_container_action(container.id, action))
         await runtime.docker.async_refresh()
 
@@ -214,15 +233,18 @@ def async_register_services(hass: HomeAssistant) -> None:
                     except HomeAssistantError as err:
                         if index == 0 or not call.return_response:
                             raise
+
                         # what was removed before stays removed: say so, and what failed
                         _LOGGER.warning("Clean-up of %s failed: %s", kind, err)
                         return {**total, "error": str(err)}
+
                 total["space_reclaimed"] += result["space_reclaimed"]
                 total["removed"] += result["removed"]
                 if kind == "containers_apps":
                     async_remove_stale_devices(hass, entry)
         finally:
             runtime.pruning -= 1
+
         return total
 
     async def _async_prune(runtime: DockerAppsRuntime, kind: str) -> ServiceResponse:
@@ -233,9 +255,11 @@ def async_register_services(hass: HomeAssistant) -> None:
             )
             await runtime.disk.async_refresh()
             return result
+
         # ImagesDeleted lists every layer too, so images are counted before and after
         if resource == "images":
             before = len(await _call(runtime.client.async_images()))
+
         result = await _call(runtime.client.async_prune(resource, filters))
         await runtime.disk.async_refresh()
         await runtime.docker.async_refresh()
@@ -245,6 +269,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             removed = sum(
                 len(v) for k, v in result.items() if k.endswith("Deleted") and v
             )
+
         return {"space_reclaimed": result.get("SpaceReclaimed", 0), "removed": removed}
 
     async def set_environment(call: ServiceCall) -> None:
@@ -291,9 +316,11 @@ def async_register_services(hass: HomeAssistant) -> None:
             store_app = runtime.catalog.get(call.data["store_app"])
         except CatalogError as err:
             raise ServiceValidationError(str(err)) from err
+
         arch = runtime.docker.data.host.arch
         if not store_app.supports(arch):
             raise ServiceValidationError(f"{store_app.name} doesn't support {arch}")
+
         notification_id = f"{DOMAIN}_install_{store_app.app_id}"
         try:
             key = await _call(
@@ -317,6 +344,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 notification_id=notification_id,
             )
             raise
+
         persistent_notification.async_dismiss(hass, notification_id)
         await runtime.docker.async_refresh()
         await runtime.updates.async_check_now()

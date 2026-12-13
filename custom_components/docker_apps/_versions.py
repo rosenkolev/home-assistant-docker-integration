@@ -25,8 +25,10 @@ def parse_tag(tag: str) -> tuple[str, tuple[int, ...]] | None:
             numbers.append(int(token))
         else:
             shape.append(token)
+
     if not numbers:
         return None
+
     return "".join(shape), tuple(numbers)
 
 
@@ -34,8 +36,10 @@ def is_floating(tag: str | None) -> bool:
     """True for tags like `latest` that move without changing their name."""
     if not tag:
         return True
+
     if tag.lower() in FLOATING_TAGS:
         return True
+
     parsed = parse_tag(tag)
     # a single number such as `16` (postgres) also moves with minor releases
     return parsed is None or len(parsed[1]) == 1
@@ -51,6 +55,7 @@ def newest_tag(
     parsed = parse_tag(current)
     if parsed is None:
         return None
+
     shape, numbers = parsed
     include_re = re.compile(include) if include else None
     exclude_re = re.compile(exclude) if exclude else None
@@ -59,11 +64,14 @@ def newest_tag(
     for tag in candidates:
         if include_re and not include_re.search(tag):
             continue
+
         if exclude_re and exclude_re.search(tag):
             continue
+
         candidate = parse_tag(tag)
         if candidate is None or candidate[0] != shape:
             continue
+
         if candidate[1] > numbers and (best is None or candidate[1] > best[0]):
             best = (candidate[1], tag)
 
@@ -73,5 +81,6 @@ def newest_tag(
 def short_digest(digest: str | None) -> str | None:
     if not digest:
         return None
+
     _, _, value = digest.partition(":")
     return (value or digest)[:12]

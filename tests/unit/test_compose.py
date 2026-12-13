@@ -193,8 +193,10 @@ services:
         ),
         ("services:\n  a:\n    image: x\n    extends: b\n", "unknown service"),
         (
-            "services:\n  a:\n    image: x\n    extends: b\n"
-            "  b:\n    image: x\n    extends: a\n",
+            (
+                "services:\n  a:\n    image: x\n    extends: b\n"
+                "  b:\n    image: x\n    extends: a\n"
+            ),
             "loops",
         ),
     ],
@@ -211,6 +213,7 @@ def test__load_model_names_the_file_with_broken_yaml():
         load_model(
             "a", "/srv/a", {"/srv/a/compose.yaml": "services:\n  a:\n   b: [x\n"}, None
         )
+
     assert "unicode string" not in str(err.value)
 
 
@@ -304,7 +307,7 @@ def test__config_hash_should_change_with_image():
 
 
 def test__parse_ports_variants():
-    exposed, bindings = parse_ports(
+    _exposed, bindings = parse_ports(
         [
             "127.0.0.1:8080:80",
             "53:53/udp",
@@ -389,6 +392,7 @@ async def test__engine_up_should_keep_the_old_container_when_create_fails():
     m.services["immich-server"]["security_opt"] = ["label=invalid"]
     with pytest.raises(DockerError, match="invalid --security-opt"):
         await engine.async_up(m)
+
     assert docker.containers[old["Id"]]["State"] == "running"
 
 
@@ -485,6 +489,7 @@ async def test__unsupported_keys_are_refused_and_the_app_left_as_it_is(extra, er
     m.services["redis"].update(extra)
     with pytest.raises(ComposeError, match=error):
         await engine.async_up(m)
+
     assert not docker.calls  # nothing created, removed or changed
     assert set(docker.containers) == before
 
@@ -612,6 +617,7 @@ def test__override_and_reset_tags_replace_instead_of_merge():
 def test__interpolate_checks_the_variable_before_the_operator():
     with pytest.raises(ComposeError, match="PW is required"):
         interpolate("${PW:?must-be-set}", {})
+
     assert interpolate("${X:+--flag}", {"X": "1"}) == "--flag"
     assert interpolate("${X:+--flag}", {}) == ""
     assert interpolate("${A-b-c}", {}) == "b-c"

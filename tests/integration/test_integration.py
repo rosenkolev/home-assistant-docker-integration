@@ -44,6 +44,7 @@ async def test__setup_should_add_host_and_app_entities(hass, entry):
     states = {s.entity_id: s for s in hass.states.async_all()}
     for domain in ("sensor", "switch", "button"):
         assert entity_ids(hass, entry, domain), domain
+
     status = next(
         states[i] for i in entity_ids(hass, entry, "sensor") if "immich_status" in i
     )
@@ -115,6 +116,7 @@ async def test__only_admins_update_start_or_stop_apps(hass, entry, monkeypatch):
             await hass.services.async_call(
                 "update", service, {"entity_id": update_id}, blocking=True, context=user
             )
+
     assert hass.states.get(update_id).attributes["installed_version"] == "v2.1.0"
     # every user can control entities: the app refuses non-admins itself
     for domain, service, entity_id in [
@@ -125,6 +127,7 @@ async def test__only_admins_update_start_or_stop_apps(hass, entry, monkeypatch):
             await hass.services.async_call(
                 domain, service, {"entity_id": entity_id}, blocking=True, context=user
             )
+
     assert hass.states.get(switch_id).state == "on"
 
     admin = Context(user_id=owner.id)
@@ -152,6 +155,7 @@ async def test__app_entities_should_control_the_app(hass, entry):
         await hass.services.async_call(
             "button", "press", {"entity_id": button_id}, blocking=True
         )
+
     assert hass.states.get(switch_id).state == "on"
 
 
@@ -162,6 +166,7 @@ async def test__services(hass, entry):
     await call(hass, "container_restart", container="immich_server")
     for kind in ("containers", "containers_apps", "images", "volumes"):
         assert "removed" in await call(hass, "prune", response=True, kind=kind)
+
     # several kinds in one call: one total
     result = await call(hass, "prune", response=True, kind=["containers", "networks"])
     assert set(result) == {"removed", "space_reclaimed"}
@@ -198,6 +203,7 @@ async def test__prune_that_fails_later_raises_unless_the_result_is_read(
     # the volumes are removed first, then the containers fail
     with pytest.raises(HomeAssistantError, match="already running"):
         await call(hass, "prune", kind=["volumes", "containers"])
+
     result = await call(hass, "prune", response=True, kind=["volumes", "containers"])
     assert "already running" in result["error"]
     assert entry.runtime_data.pruning == 0
@@ -237,6 +243,7 @@ async def test__websocket_commands(hass, entry):
         running = set(hass._background_tasks)
         handler(hass, connection, {"id": 1, **msg})
         await asyncio.gather(*(hass._background_tasks - running))
+
     assert connection.send_result.call_count == 5
     connection.send_error.assert_not_called()
 
@@ -317,6 +324,7 @@ async def test__config_flow_should_suggest_folders(hass, docker):
         result = await flow.async_configure(
             result["flow_id"], {"docker_url": "unix:///var/run/docker.sock"}
         )
+
     assert result["step_id"] == "folders"
     assert result["data_schema"]({})["apps_root"].endswith("/apps")
 
@@ -337,6 +345,14 @@ async def test__options_flow(hass, entry):
     assert entry.options["untracked_images"] == ["redis", "postgres"]
 
 
+async def test__services_of_a_store_app_are_not_skipped_alone(hass, entry):
+    await call(hass, "manage", app="immich", managed=True)
+    # as if installed from a store: its services change with the package
+    entry.runtime_data.updates.data["immich"].store_app = SimpleNamespace()
+    with pytest.raises(ServiceValidationError, match="one package"):
+        await call(hass, "skip_update", app="immich", services=["redis"])
+
+
 async def test__more_services(hass, entry):
     await call(hass, "manage", app="immich", managed=True)
     await call(hass, "skip_update", app="immich", services=["redis"])
@@ -354,6 +370,7 @@ async def test__more_services(hass, entry):
     ):
         with pytest.raises(ServiceValidationError):
             await call(hass, name, response=name in ("logs", "install"), **data)
+
     await call(hass, "uninstall", app="immich")
     assert "immich" not in entry.runtime_data.docker.data.apps
 
@@ -369,6 +386,7 @@ async def test__websocket_errors_and_logs(hass, entry):
         running = set(hass._background_tasks)
         handler(hass, connection, {"id": 1, **msg})
         await asyncio.gather(*(hass._background_tasks - running))
+
     assert connection.send_error.call_count == 4
 
     running = set(hass._background_tasks)
@@ -405,13 +423,17 @@ async def test__repository_flow_should_check_the_repository(hass, entry):
         result["flow_id"], {"url": "https://example.com/apps"}
     )
     assert result["errors"] == {"kind": "unknown_kind"}
-    with patch.object(
-        config_flow, "async_fetch_repository", side_effect=CatalogError("down")
-    ), patch.object(config_flow, "async_get_clientsession"):
+    with (
+        patch.object(
+            config_flow, "async_fetch_repository", side_effect=CatalogError("down")
+        ),
+        patch.object(config_flow, "async_get_clientsession"),
+    ):
         result = await flows.async_configure(
             result["flow_id"],
             {"url": "https://example.com/apps", "kind": "casaos"},
         )
+
     assert result["errors"] == {"base": "cannot_fetch"}
 
 
@@ -498,6 +520,7 @@ async def test__repository_at_a_new_url_keeps_the_apps_installed_from_it(
                 unique_id=url,
             ),
         )
+
     await hass.async_block_till_done()
     subentry_id = next(k for k, s in entry.subentries.items() if s.data["url"] == old)
     flows = hass.config_entries.subentries
@@ -512,18 +535,26 @@ async def test__repository_at_a_new_url_keeps_the_apps_installed_from_it(
     assert (await submit("https://example.com/other"))["reason"] == (
         "already_configured"
     )
-    with patch.object(
-        config_flow, "async_fetch_repository", side_effect=CatalogError("gone")
-    ), patch.object(config_flow, "async_get_clientsession"):
+    with (
+        patch.object(
+            config_flow, "async_fetch_repository", side_effect=CatalogError("gone")
+        ),
+        patch.object(config_flow, "async_get_clientsession"),
+    ):
         assert (await submit(new))["errors"] == {"base": "cannot_fetch"}
+
     assert runtime.manager.settings["web"].store["repo_id"] == old_id
 
-    with patch.object(
-        config_flow,
-        "async_fetch_repository",
-        AsyncMock(return_value=([object(), object()], None, None)),
-    ), patch.object(config_flow, "async_get_clientsession"):
+    with (
+        patch.object(
+            config_flow,
+            "async_fetch_repository",
+            AsyncMock(return_value=([object(), object()], None, None)),
+        ),
+        patch.object(config_flow, "async_get_clientsession"),
+    ):
         result = await submit(new + "/")
+
     await hass.async_block_till_done()
     assert result["reason"] == "reconfigure_successful"
     subentry = entry.subentries[subentry_id]
@@ -594,6 +625,7 @@ async def test__declared_entities_follow_the_compose_file(hass, entry, tmp_path)
         await runtime.manager.async_refresh_definitions(runtime.docker.data)
         async with runtime.manager._definitions_lock:
             pass
+
         runtime.app_entities.async_sync()
         await hass.async_block_till_done()
 

@@ -1,0 +1,50 @@
+# Two updates, then back to the first version by hand.
+stores:
+  v1:
+    kind: docker_apps
+    files:
+      Apps/pair/docker-compose.yml: |
+        name: pair
+        services:
+          web:
+            image: traefik/whoami:v1.10.0
+            restart: unless-stopped
+            ports:
+              - ${APP_PORT}:80
+          worker:
+            image: alpine:3.20
+            restart: unless-stopped
+            command: sleep infinity
+        x-docker-apps:
+          id: pair
+          title: Pair
+          main: web
+          port: "8099"
+          version: "1.10.0"
+          revision: 1
+  v2:
+    from: v1
+    replace:
+      'whoami:v1.10.0': 'whoami:v1.10.1'
+      'version: "1.10.0"': 'version: "1.10.1"'
+  v3:
+    from: v2
+    replace:
+      'whoami:v1.10.1': 'whoami:v1.10.2'
+      'version: "1.10.1"': 'version: "1.10.2"'
+steps:
+- install:
+    store: v1
+    app: pair
+- update:
+    store: v2
+    app: pair
+- update:
+    store: v3
+    app: pair
+- rollback:
+    app: pair
+    version: 1.10.0
+- check:
+    store: v3
+    app: pair

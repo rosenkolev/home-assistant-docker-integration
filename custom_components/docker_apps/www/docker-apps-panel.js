@@ -432,7 +432,6 @@ const STYLE = `
   .md { font-size: 14px; line-height: 1.5; white-space: pre-wrap; max-height: 240px; overflow: auto;
     padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color); }
   .md ha-markdown { white-space: normal; }
-  .steps { margin: 0; padding-left: 20px; font-size: 14px; color: var(--secondary-text-color); line-height: 1.7; }
   pre.logs { margin: 0; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-all;
     background: #121212; color: #ddd; padding: 12px; border-radius: 10px; min-height: 320px; max-height: 55vh; overflow: auto; }
   .notice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; margin-bottom: 12px; font-size: 14px;
@@ -478,6 +477,10 @@ const STYLE = `
     * { transition: none !important; }
   }
 `;
+
+// an error's text: an Error, Home Assistant's { code, message }, or a
+// connection's { error: { code, message } }
+const errorText = (err) => err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
 
 class DockerAppsPanel extends HTMLElement {
   constructor() {
@@ -579,7 +582,7 @@ class DockerAppsPanel extends HTMLElement {
       const result = await this._hass.callService(DOMAIN, service, data, undefined, false, response);
       return response ? result?.response : result;
     } catch (err) {
-      this._toast(err.message || String(err));
+      this._toast(errorText(err));
       err.notified = true;
       throw err;
     }
@@ -590,7 +593,7 @@ class DockerAppsPanel extends HTMLElement {
   }
 
   _showError(err) {
-    if (!err.notified) this._toast(err.message || String(err));
+    if (!err.notified) this._toast(errorText(err));
   }
 
   async _load() {
@@ -617,11 +620,12 @@ class DockerAppsPanel extends HTMLElement {
       if (seq !== this._loadSeq) return;
       // while Home Assistant starts, the connection drops (a bare error code) or
       // Docker Apps isn't loaded yet: keep loading and try again
-      if (typeof err === "number" || err.code === "unknown_command") {
+      // (a lost connection rejects with { error: { code: 3 } })
+      if (typeof err === "number" || err.code === "unknown_command" || err.error?.code === 3) {
         this._loadLater(() => this._load(), RETRY_MS);
         return;
       }
-      this._error = err.message || String(err);
+      this._error = errorText(err);
     }
     this._renderMain();
   }
@@ -752,10 +756,18 @@ class DockerAppsPanel extends HTMLElement {
     } else if (!app.busy && this._hasUpdate(app)) {
       // while the app changes, a check can see it half updated: no banner then
       const latest = update.latest?.startsWith(`${update.installed} (+`) ? t("newer images") : update.latest;
+      // the same app version in a new package (revision): what changes is below
+      const samePackage = update.latest?.startsWith(`${update.installed} (package `);
+      const title = samePackage
+        ? t("Package update: {version}", { version: update.installed })
+        : t("Update available: {version}", { version: latest });
       const changes = update.changes.length;
+      const what = update.store && !changes
+        ? update.error ? t("Update check failed: {error}", { error: update.error }) : t("No new images, only the app's settings change")
+        : t(changes === 1 ? "1 service changes" : "{n} services change", { n: changes });
       banner = `<div class="banner">${icon("arrow-up-circle-outline")}<div class="grow">
-          <div class="title">${esc(t("Update available: {version}", { version: latest }))}</div>
-          <div class="muted">${esc(update.store ? t("New app package") : t(changes === 1 ? "1 service changes" : "{n} services change", { n: changes }))}</div></div>
+          <div class="title">${esc(title)}</div>
+          <div class="muted">${esc(what)}</div></div>
         ${readOnly ? "" : `<button class="btn" data-action="skip" ${data} ${busy ? "disabled" : ""} title="${t("Hide this version until a newer one comes")}">${t("Skip")}</button>
           <button class="btn primary" data-action="update" ${data} ${busy ? "disabled" : ""}>${t("Update")}</button>`}</div>`;
     } else if (update?.error) {
@@ -860,9 +872,17 @@ class DockerAppsPanel extends HTMLElement {
     const newer = c.latest
       ? `<span class="chip ${c.required ? "warn" : "info"}">${icon("arrow-up")}${esc(c.latest)}${c.required ? ` ${t("required")}` : ""}</span>`
       : "";
+    // a store app: the user's image instead of the store's, and a newer one upstream
+    const held = c.held
+      ? `<span class="chip warn" title="${esc(t("Your compose.override.yaml sets this image. The store's version is {version}.", { version: c.held }))}">${icon("pin-outline")}${esc(t("Your version · store has {version}", { version: c.held }))}</span>`
+      : "";
+    const upstream = c.upstream
+      ? `<span class="chip off" title="${esc(t("A newer image exists, but the app's store hasn't adopted it yet. It comes with a store update."))}">${icon("information-outline")}${esc(t("{version} upstream", { version: c.upstream }))}</span>`
+      : "";
     const serviceData = `data-app="${esc(app.key)}" data-service="${esc(c.service)}" data-tag="${esc(c.latest)}"`;
     const vars = { version: c.latest, service: c.service };
-    const updateOne = c.latest && !c.tracked && !readOnly && app.editable
+    // a store app changes as one package: its services are not updated alone
+    const updateOne = c.latest && !c.tracked && !readOnly && app.editable && !app.store
       ? iconButton("skip-service", "skip-next-outline", t("Skip {version} of {service}", vars), { data: serviceData, disabled: busy, small: true }) +
         iconButton("update-service", "arrow-up-bold-circle-outline", t("Update {service} to {version}", vars), { data: serviceData, disabled: busy, small: true })
       : "";
@@ -880,7 +900,7 @@ class DockerAppsPanel extends HTMLElement {
                  <span>${esc(t("up {time}", { time: since(c.started) }))}</span>`
               : c.finished ? `<span>${esc(t("stopped {time} ago", { time: since(c.finished) }))}</span>` : ""}
             ${c.restarts ? `<span>${esc(t("{n} restarts", { n: c.restarts }))}</span>` : ""}
-            ${track}${newer}
+            ${track}${newer}${held}${upstream}
           </div>
           ${failed(c) && c.reason ? `<div class="reason mono">${esc(c.reason)}</div>` : ""}
         </div>
@@ -1368,27 +1388,21 @@ class DockerAppsPanel extends HTMLElement {
     const update = app.update;
     const changes = update.changes
       .map(
-        (s) => `<tr><td><b>${esc(s.service)}</b>${s.required ? ` <span class="chip warn">${t("required")}</span>` : ""}<div class="muted mono">${esc(s.image)}</div></td>
+        (s) => `<tr><td><b>${esc(s.service)}</b>${s.required ? ` <span class="chip warn">${t("required")}</span>` : ""}${s.held ? ` <span class="chip warn" title="${esc(t("Your compose.override.yaml sets this image. The store's version is {version}.", { version: s.held }))}">${esc(t("Your version · store has {version}", { version: s.held }))}</span>` : ""}<div class="muted mono">${esc(s.image)}</div></td>
           <td class="mono">${esc(s.current)}</td><td>→</td><td class="mono to"><b>${esc(s.latest)}</b></td></tr>`,
       )
       .join("");
     const kept = update.kept
-      .map((s) => `<li><b>${esc(s.service)}</b> <span class="muted mono">${esc(s.image)}</span>${s.latest ? ` <span class="chip info">${esc(t("{version} available", { version: s.latest }))}</span>` : ""}</li>`)
+      .map((s) => `<li><b>${esc(s.service)}</b> <span class="muted mono">${esc(s.image)}</span>${s.held ? ` <span class="chip warn">${esc(t("Your version · store has {version}", { version: s.held }))}</span>` : ""}${s.latest ? ` <span class="chip info">${esc(t("{version} available", { version: s.latest }))}</span>` : ""}</li>`)
       .join("");
     const body = `
       <div class="versions"><span class="from mono">${esc(update.installed)}</span>${icon("arrow-right")}<span class="to mono">${esc(update.latest)}</span></div>
-      ${update.store && update.release_notes ? `<h3>${t("Release notes")}</h3><div class="md" id="release-notes"></div>` : ""}
+      ${update.store ? `<h3>${t("Release notes")}</h3>` : ""}
+      ${update.store && !update.release_notes ? `<div class="muted">${t("No release notes for this update.")}${update.homepage ? ` <a href="${esc(update.homepage)}" target="_blank" rel="noopener noreferrer">${t("Open the app's web page")} ${icon("open-in-new")}</a>` : ""}</div>` : ""}
+      ${update.store && update.release_notes ? `<div class="md" id="release-notes"></div>` : ""}
       ${changes ? `<h3>${t("What changes")}</h3><div class="scroll"><table><tr><th>${t("Service")}</th><th>${t("Now")}</th><th></th><th>${t("New")}</th></tr>${changes}</table></div>` : ""}
-      ${update.store && !changes ? `<h3>${t("What changes")}</h3><div class="muted">${t("The app's compose file is replaced with the new package. Your <code>compose.override.yaml</code> and settings stay.")}</div>` : ""}
       ${kept ? `<h3>${t("Stays as it is")}</h3><ul class="list">${kept}</ul>` : ""}
-      <h3>${t("What happens")}</h3>
-      <ol class="steps">
-        <li>${t("The compose files and <code>.env</code> are backed up for rollback.")}</li>
-        <li>${t("New images are pulled.")}</li>
-        ${app.containers.some((c) => c.is_self)
-          ? `<li>${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</li>`
-          : `<li>${t("Only changed containers are recreated.")}</li><li>${t("All containers must become healthy within 5 minutes, otherwise the backup is restored automatically.")}</li>`}
-      </ol>`;
+      ${app.containers.some((c) => c.is_self) ? `<div class="muted">${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</div>` : ""}`;
     const dialog = await this._dialog(t("Update {name}", { name: app.name }), body, footer(`${icon("arrow-up")} ${t("Update")}`));
     markdown(dialog, "#release-notes", update.release_notes);
     return this._ask(dialog, () => true);
@@ -2018,7 +2032,7 @@ class DockerAppsPanel extends HTMLElement {
         );
       } catch (err) {
         // for example a container removed meanwhile
-        if (gen === this._logGen) output.textContent = `[error] ${err.message || String(err)}\n`;
+        if (gen === this._logGen) output.textContent = `[error] ${errorText(err)}\n`;
         return;
       }
       // another container was chosen, or the dialog closed, while subscribing

@@ -10,16 +10,16 @@ import pytest
 import yaml
 
 from custom_components.docker_apps import _store as store_module
-from custom_components.docker_apps._i18n import pick_translation
 from custom_components.docker_apps._compose import load_yaml
-from custom_components.docker_apps._yaml import YamlTooBig, safe_load
-
+from custom_components.docker_apps._i18n import pick_translation
 from custom_components.docker_apps._store import (
-    ArchiveTooBig,
     KIND_CASAOS,
+    KIND_DOCKER_APPS,
     KIND_RUNTIPI,
+    ArchiveTooBig,
     StoreApp,
     archive_url,
+    compare_releases,
     format_env,
     parse_archive,
     parse_casaos_compose,
@@ -32,6 +32,7 @@ from custom_components.docker_apps._store import (
     safe_id,
     service_notes,
 )
+from custom_components.docker_apps._yaml import YamlTooBig, safe_load
 
 CASAOS = """
 name: jellyfin
@@ -185,6 +186,88 @@ def test__docker_apps_parser_reads_the_app_info():
     assert parse_docker_apps_compose("services: {a: {image: a}}", "repo") is None
 
 
+def test__docker_apps_revision_numbers_the_packages():
+    app = parse_docker_apps_compose(DOCKER_APPS, "repo")
+    assert (app.package_version, app.has_revision) == ("1.2", False)
+    text = DOCKER_APPS.replace(
+        '  version: "1.2"\n', '  version: "1.2"\n  revision: 3\n'
+    )
+    app = parse_docker_apps_compose(text, "repo")
+    assert (app.version, app.package_version, app.has_revision) == ("1.2", "3", True)
+    # a revision that is no whole number is none
+    app = parse_docker_apps_compose(text.replace("revision: 3", "revision: x"), "repo")
+    assert (app.package_version, app.has_revision) == ("1.2", False)
+
+
+# store (version, package, revision?), installed (package, hash, version, revision?)
+NEWER = [
+    # a store with revisions
+    (("v1.10.1", "2", True), ("1", "old", "v1.10.1", True), True),
+    (("v1.10.1", "2", True), ("2", "old", "v1.10.1", True), False),
+    (("v1.10.2", "2", True), ("2", "old", "v1.10.1", True), True),
+    # never an older version, whatever the revision
+    (("v1.10.0", "9", True), ("1", "old", "v1.10.1", True), False),
+    # 2.1 is 2.1.0: 2.0.9 is older
+    (("2.0.9", "2", True), ("1", "old", "2.1", True), False),
+    (("2.1.1", "2", True), ("1", "old", "2.1", True), True),
+    # installed before the store had revisions (a hash): that was revision 1
+    (("v1.10.1", "1", True), ("sha256:2a99", "old", "v1.10.1", False), False),
+    (("v1.10.1", "2", True), ("sha256:2a99", "old", "v1.10.1", False), True),
+    # ... also recorded in another form (the image tag 2.1.4-alpine)
+    (("2.1.4", "1", True), ("sha256:2a99", "old", "2.1.4-alpine", False), False),
+    (("2.1.4", "2", True), ("sha256:2a99", "old", "2.1.4-alpine", False), True),
+    (("2.1.5", "1", True), ("sha256:2a99", "old", "2.1.4-alpine", False), True),
+    # ... or with the version as its package number
+    (("1.2", "1", True), ("1.2", "old", "1.2", False), False),
+    (("1.2", "2", True), ("1.2", "old", "1.2", False), True),
+    # ... at a version that can't be compared: its file decides
+    (
+        ("v3.4.1", "1", True),
+        ("sha256:2a99", "old", "${IMMICH_VERSION:-release}", False),
+        True,
+    ),
+    (("v3.4.1", "1", True), ("sha256:2a99", "new", None, False), False),
+    # a store without revisions (CasaOS): the version, then the file
+    (("0.4.0", "0.4.0", False), ("0.4.4", "old", "0.4.4", False), False),
+    (("0.4.0", "0.4.0", False), ("0.3.9", "old", "0.3.9", False), True),
+    (("0.4.0", "0.4.0", False), ("0.4.0", "old", "0.4.0", False), True),
+    (("0.4.0", "0.4.0", False), ("0.4.0", "new", "0.4.0", False), False),
+]
+
+
+@pytest.mark.parametrize(("store", "installed", "newer"), NEWER)
+def test__is_newer_than(store, installed, newer):
+    version, package, has_revision = store
+    app = StoreApp(
+        "r/a",
+        "r",
+        "a",
+        KIND_DOCKER_APPS,
+        "A",
+        version,
+        package,
+        content_hash="new",
+        has_revision=has_revision,
+    )
+    assert app.is_newer_than(*installed) is newer
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "order"),
+    [
+        ("v3.4.1", "3.4.1-rknn", 0),
+        ("2.1", "2.1.0", 0),
+        ("2.0.9", "2.1", -1),
+        ("12.4.20261102", "12.4.20261026-211555", 1),
+        ("3.1.0.5800", "3.1.0.5799-ls171", 1),
+        ("latest", "1.0", None),
+        (None, "1.0", None),
+    ],
+)
+def test__compare_releases(a, b, order):
+    assert compare_releases(a, b) == order
+
+
 def test__store_info_fills_gaps_from_x_docker_apps():
     data = yaml.safe_load(CASAOS)
     data["x-docker-apps"] = {"tips": "Pair from the web UI", "tagline": "ignored"}
@@ -203,6 +286,7 @@ def test__parse_archive_uses_the_parser_of_the_kind():
             info = tarfile.TarInfo(path)
             info.size = len(text.encode())
             archive.addfile(info, io.BytesIO(text.encode()))
+
     apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
     assert [a.name for a in apps] == ["Bluetooth Speaker"]
 
@@ -216,6 +300,7 @@ def test__docker_apps_without_a_name_are_named_by_their_folder():
             info = tarfile.TarInfo(f"store-main/Apps/{folder}/compose.yaml")
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+
     apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
     assert sorted(a.app_id for a in apps) == ["one", "two"]
 
@@ -234,6 +319,7 @@ def test__one_compose_file_per_folder_and_one_app_per_id():
             info = tarfile.TarInfo(path)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+
     apps = parse_archive(raw.getvalue(), "docker_apps", "repo")
     assert [a.name for a in apps] == ["New"]
 
@@ -305,6 +391,15 @@ def test__parse_runtipi_and_render():
     assert app.is_newer_than("239", None)
     assert not app.is_newer_than("240", None)
     assert not app.is_newer_than("241", None)
+    # tipi_version is the revision: a file changed without it is no update,
+    # for installs recorded with or without the revision flag
+    assert app.has_revision
+    assert not app.is_newer_than("240", "sha256:other", "v3.3.5")
+    assert not app.is_newer_than("240", "sha256:other", "v3.3.5", True)
+    assert app.is_newer_than("239", "sha256:other", "v3.3.5")
+    assert app.is_newer_than("239", "sha256:other", "v3.3.5", True)
+    # never an older app version, whatever the number
+    assert not app.is_newer_than("200", None, "v3.4.0")
     compose, env = render_app(app, "immich", "/data/immich", "/data", {}, {"TZ": "UTC"})
     data = yaml.safe_load(compose)
     assert "networks" not in data
@@ -316,15 +411,23 @@ def test__parse_runtipi_and_render():
     assert env["NAME"] == "home"
 
 
-def test__store_version_older_than_installed_is_not_an_update():
+def test__store_image_version_older_than_installed_is_not_an_update():
+    # no version in x-docker-apps: the package version is a hash of the compose
     app = StoreApp(
-        "r/a", "r", "a", KIND_CASAOS, "A", "0.4.0", "0.4.0", content_hash="new"
+        "r/a",
+        "r",
+        "a",
+        KIND_DOCKER_APPS,
+        "A",
+        "0.4.0",
+        "sha256:1f00",
+        content_hash="sha256:1f00",
     )
-    assert not app.is_newer_than("0.4.4", "old")
-    assert app.is_newer_than("0.3.9", "old")
+    assert not app.is_newer_than("sha256:2a99", "sha256:2a99", "0.4.4")
+    assert app.is_newer_than("sha256:2a99", "sha256:2a99", "0.3.9")
     # same version, changed package
-    assert app.is_newer_than("0.4.0", "old")
-    assert not app.is_newer_than("0.4.0", "new")
+    assert app.is_newer_than("sha256:2a99", "sha256:2a99", "0.4.0")
+    assert not app.is_newer_than("sha256:1f00", "sha256:1f00", "0.4.0")
 
 
 def test__render_under_another_name_renames_fixed_containers():
@@ -434,6 +537,7 @@ def _tar(files: dict[str, str | bytes]) -> bytes:
             info = tarfile.TarInfo(name)
             info.size = len(raw)
             tar.addfile(info, io.BytesIO(raw))
+
     return buffer.getvalue()
 
 
@@ -652,10 +756,13 @@ def test__yaml_aliases_that_stand_for_billions_of_values_are_refused():
     for level in [chr(c) for c in range(ord("b"), ord("j"))]:
         prev = chr(ord(level) - 1)
         bomb += f"{level}: &{level} [{','.join([f'*{prev}'] * 10)}]\n"
+
     with pytest.raises(YamlTooBig, match="too many values"):
         safe_load(bomb)
+
     with pytest.raises(YamlTooBig):
         load_yaml(bomb)  # compose files too
+
     with pytest.raises(YamlTooBig, match="refers to itself"):
         safe_load("a: &a [*a]\n")
 
@@ -770,6 +877,7 @@ def test__yaml_uses_the_fast_loader_with_the_same_guard():
 
     if hasattr(yaml, "CSafeLoader"):
         assert issubclass(GuardedLoader, yaml.CSafeLoader)
+
     assert load_yaml("a: !override [1]\nb: !reset\n")["a"].value == [1]
     with pytest.raises(YamlTooBig):
         safe_load("a: &a [*a]\n")
@@ -899,3 +1007,29 @@ def test__english_is_the_default_text_unless_its_country_is_given():
     assert pick_translation(texts, "en") is None
     assert pick_translation(texts, "en-GB") == "Colour"
     assert pick_translation(texts, "de-AT") == "Farbe"
+
+
+def test__a_saved_app_with_unknown_fields_still_loads():
+    app = parse_docker_apps_compose(DOCKER_APPS_MIN.format(id="one"), "r", "one")
+    saved = {**app.as_dict(), "changelog": "## 1.0.0", "later_field": 1}
+    assert StoreApp.from_dict(saved) == app
+
+
+DOCKER_APPS_MIN = """services:
+  web:
+    image: nginx:1.27.0
+x-docker-apps:
+  id: {id}
+  title: App {id}
+  version: "1.0.0"
+"""
+
+
+def test__release_url_is_only_a_web_link():
+    text = DOCKER_APPS_MIN.format(id="one") + "  release_url: {url}\n"
+    app = parse_docker_apps_compose(
+        text.format(url="https://example.com/r"), "r", "one"
+    )
+    assert app.release_url == "https://example.com/r"
+    app = parse_docker_apps_compose(text.format(url="javascript:alert(1)"), "r", "one")
+    assert app.release_url is None

@@ -11,13 +11,11 @@ import aiohttp
 
 from ._models import split_image
 
-MANIFEST_ACCEPT = ", ".join(
-    (
-        "application/vnd.oci.image.index.v1+json",
-        "application/vnd.docker.distribution.manifest.list.v2+json",
-        "application/vnd.oci.image.manifest.v1+json",
-        "application/vnd.docker.distribution.manifest.v2+json",
-    )
+MANIFEST_ACCEPT = (
+    "application/vnd.oci.image.index.v1+json, "
+    "application/vnd.docker.distribution.manifest.list.v2+json, "
+    "application/vnd.oci.image.manifest.v1+json, "
+    "application/vnd.docker.distribution.manifest.v2+json"
 )
 TAGS_PAGE_SIZE = 1000
 TAGS_MAX_PAGES = 10
@@ -38,6 +36,7 @@ def _retry_after(value: str | None) -> float:
         seconds = float(value) if value else RETRY_SECONDS
     except ValueError:
         seconds = RETRY_SECONDS
+
     return min(max(seconds, 0), RETRY_MAX_SECONDS)
 
 
@@ -57,8 +56,10 @@ def parse_reference(image: str) -> tuple[str, str, str]:
         repository = image if "/" in image else f"library/{image}"
     else:
         registry, repository = parts
+
     if registry in ("docker.io", "index.docker.io"):
         registry = "registry-1.docker.io"
+
     return registry, repository, reference
 
 
@@ -74,6 +75,7 @@ class RegistryClient:
         hit = self._cache.get(key)
         if hit and hit[1] > time.monotonic():
             return hit[0]
+
         return None
 
     def _store(self, key: tuple, value):
@@ -89,6 +91,7 @@ class RegistryClient:
         token = self._tokens.get((registry, repository))
         if token and token[1] > time.monotonic() and challenge is None:
             return {"Authorization": f"Bearer {token[0]}"}
+
         if challenge is None or not challenge.lower().startswith("bearer"):
             return {}
 
@@ -96,11 +99,14 @@ class RegistryClient:
         realm = params.pop("realm", None)
         if not realm:
             return {}
+
         params.setdefault("scope", f"repository:{repository}:pull")
         async with self._session.get(realm, params=params) as resp:
             if resp.status != 200:
                 raise RegistryError(f"token request failed: {resp.status}")
+
             data = await resp.json(content_type=None)
+
         value = data.get("token") or data.get("access_token")
         expires = int(data.get("expires_in") or 300)
         self._tokens[(registry, repository)] = (value, time.monotonic() + expires - 30)
@@ -135,6 +141,7 @@ class RegistryClient:
                         await self._auth_headers(registry, repository, challenge)
                     )
                     continue
+
                 if resp.status == 429 and not limited:
                     # too many requests: wait as long as the registry asks, once
                     limited = True
@@ -145,7 +152,9 @@ class RegistryClient:
                     body = None
                     if method != "HEAD":
                         body = await resp.json(content_type=None)
+
                     return dict(resp.headers), body
+
             await asyncio.sleep(delay)
 
     async def async_digest(self, image: str) -> str | None:
@@ -154,6 +163,7 @@ class RegistryClient:
         key = ("digest", registry, repository, reference)
         if (hit := self._cached(key)) is not None:
             return hit
+
         headers, _ = await self._get(
             registry,
             repository,
@@ -180,6 +190,7 @@ class RegistryClient:
         path = f"tags/list?n={TAGS_PAGE_SIZE}"
         if after:
             path += f"&last={quote(after)}"
+
         for _ in range(TAGS_MAX_PAGES):
             headers, body = await self._get(registry, repository, path)
             tags.extend((body or {}).get("tags") or [])
@@ -187,10 +198,12 @@ class RegistryClient:
             match = re.search(r"<([^>]+)>", link) if link else None
             if not match:
                 break
+
             next_path = match.group(1)
             path = (
                 f"https://{registry}{next_path}"
                 if next_path.startswith("/")
                 else next_path
             )
+
         return self._store(key, tags)

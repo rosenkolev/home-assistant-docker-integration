@@ -25,6 +25,7 @@ async def async_setup_entry(
     entry.runtime_data.app_entities.register(Platform.SWITCH, async_add_entities)
     if entry.runtime_data.read_only:
         return
+
     async_add_app_entities(
         entry,
         async_add_entities,

@@ -1,0 +1,43 @@
+# An app from a CasaOS store: install; the store moves to a newer image; check, update.
+stores:
+  v1:
+    kind: casaos
+    files:
+      Apps/Notes/docker-compose.yml: |
+        name: notes
+        services:
+          notes:
+            image: traefik/whoami:v1.10.0
+            restart: unless-stopped
+            ports:
+              - target: 80
+                published: "8097"
+                protocol: tcp
+            volumes:
+              - type: bind
+                source: /DATA/AppData/$AppID/config
+                target: /config
+            x-casaos:
+              envs: []
+        x-casaos:
+          id: notes
+          architectures: [amd64, arm64]
+          main: notes
+          category: Productivity
+          title:
+            en_US: Notes
+          tagline:
+            en_US: Notes for the family
+          port_map: "8097"
+          index: /
+          version: "1.10.0"
+  v2:
+    from: v1
+    replace:
+      'whoami:v1.10.0': 'whoami:v1.10.1'
+      'version: "1.10.0"': 'version: "1.10.1"'
+steps:
+  - install: {store: v1, app: notes}
+  - check: {store: v2, app: notes}
+  - update: {store: v2, app: notes}
+  - check: {store: v2, app: notes}

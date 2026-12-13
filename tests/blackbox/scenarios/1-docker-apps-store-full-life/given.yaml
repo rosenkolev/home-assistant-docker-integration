@@ -1,0 +1,55 @@
+# A multi-service app from a Docker Apps store: install with values, a secret
+# and an optional service off; change a setting and a folder; the store's
+# revision 2 adds a sidecar; check, update, check again.
+stores:
+  v1:
+    kind: docker_apps
+    files:
+      Apps/wiki/docker-compose.yml: |
+        name: wiki
+        services:
+          web:
+            image: traefik/whoami:v1.10.0
+            restart: unless-stopped
+            ports:
+              - ${APP_PORT}:80
+            environment:
+              TITLE: ${TITLE}
+              SECRET: ${SECRET}
+            volumes:
+              - ${APP_DATA_DIR}/data:/data
+          worker:
+            image: alpine:3.20
+            restart: unless-stopped
+            command: sleep infinity
+          search:
+            image: busybox:1.36
+            command: sleep infinity
+            x-docker-apps:
+              optional: true
+        x-docker-apps:
+          id: wiki
+          title: Wiki
+          main: web
+          port: "8099"
+          version: "1.10.0"
+          revision: 1
+          variables:
+            - key: TITLE
+              label: Title
+              default: My wiki
+            - key: SECRET
+              label: Secret
+              type: random
+  v2:
+    from: v1
+    replace:
+      'revision: 1': 'revision: 2'
+      "\nx-docker-apps:": "\n  metrics:\n    image: busybox:1.37\n    restart: unless-stopped\n    command: sleep infinity\nx-docker-apps:"
+steps:
+  - install: {store: v1, app: wiki, values: {TITLE: Team wiki}, services: {search: false}}
+  - environment: {app: wiki, service: web, set: {LANG: bg}}
+  - volumes: {app: wiki, service: web, add: [{source: /srv/media, target: /media, read_only: true}]}
+  - check: {store: v2, app: wiki}
+  - update: {store: v2, app: wiki}
+  - check: {store: v2, app: wiki}

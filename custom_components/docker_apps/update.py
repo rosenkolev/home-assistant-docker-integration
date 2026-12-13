@@ -43,6 +43,7 @@ async def async_setup_entry(
             unique_id = app_unique_id(entry.entry_id, key, "update")
             if entity_id := registry.async_get_entity_id("update", DOMAIN, unique_id):
                 registry.async_remove(entity_id)
+
         added.intersection_update(managed)
         added.update(new)
 
@@ -89,6 +90,7 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         update = self._update
         if update is None:
             return None
+
         return update.latest_version if update.has_update else update.installed_version
 
     @property
@@ -96,6 +98,7 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         update = self._update
         if update and update.error:
             return f"Update check failed: {update.error}"[:255]
+
         return update.summary()[:255] if update and update.has_update else None
 
     @property
@@ -103,6 +106,7 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         update = self._update
         if update and update.store_app:
             return update.store_app.source or update.store_app.website
+
         return None
 
     @property
@@ -121,27 +125,37 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         update = self._update
         if update is None:
             return None
+
         lines = []
         if update.store_app is not None:
             lines.append(f"**{update.store_app.name} {update.latest_version}**")
-            if update.store_app.release_notes:
-                lines += ["", update.store_app.release_notes]
+            if update.release_notes:
+                lines += ["", update.release_notes]
+            else:
+                lines += ["", "No release notes for this update."]
+                if page := update.store_app.website or update.store_app.source:
+                    lines[-1] += f" [Open the app's web page]({page})"
+
         if update.blocked:
             lines += [f"**On hold:** {update.blocked}", ""]
+
         if update.targets:
             lines += ["| Service | Installed | New |", "| --- | --- | --- |"]
             lines += [
                 f"| {s.service}{' (required)' if s.required else ''} | {s.current} | {s.latest} |"
                 for s in update.targets
             ]
+
         untracked = [
             f"{s.service} ({s.current}{f', {s.latest} available' if s.has_update else ''})"
             for s in update.kept
         ]
         if untracked:
             lines += ["", "Not tracked, kept as they are: " + ", ".join(untracked)]
+
         if history := self.runtime.manager.history_versions(self.app_key):
             lines += ["", f"Rollback available to: {', '.join(history)}"]
+
         return "\n".join(lines) or None
 
     async def async_install(
@@ -152,6 +166,7 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         history = manager.history_versions(self.app_key)
         if self.app is None:
             raise HomeAssistantError(f"app {self.app_key} is not running on Docker")
+
         # a version with a backup is put back from it, also the latest one: the
         # backup has the user's edits (rolling forward after a rollback). Also the
         # version shown as installed: after an update that failed but was kept,
@@ -176,11 +191,13 @@ class AppUpdateEntity(AppEntity, UpdateEntity):
         except (AppError, DockerError) as err:
             if isinstance(err, UpdateKeptError):
                 notify_update_kept(self.hass, self.app_key, err)
+
             raise HomeAssistantError(str(err)) from err
         finally:
             # also after a failure: the files may have changed (an update kept)
             await self.runtime.docker.async_refresh()
             await self.coordinator.async_check_now()
+
         # a note about an earlier update that failed is out of date now
         persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_{self.app_key}")
         refresh_disk(self.runtime)

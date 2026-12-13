@@ -1,0 +1,110 @@
+- step: install v1 pair
+  dialog:
+    busy:
+    - 1883
+    web_port: 8100
+    web_port_taken: true
+    requested_web_port: 8099
+    name_error: 'Container names already in use: pair-web (image traefik/whoami:v1.9.0). Remove or rename
+      those containers first.'
+    ports:
+    - 1883
+    - 8099
+  error: 'ports already in use: 1883, 8099. Choose another port.'
+  containers:
+    old-mqtt:
+      image: eclipse-mosquitto:2.0
+      state: running
+      ports:
+      - 1883:1883/tcp
+    old-web:
+      image: nginx:1.27
+      state: running
+      ports:
+      - 8099:8099/tcp
+    pair-web:
+      image: traefik/whoami:v1.9.0
+      state: running
+  files: {}
+  history: {}
+- step: remove old-web
+  containers:
+    old-mqtt: unchanged
+    pair-web: unchanged
+  files: unchanged
+  history: unchanged
+- step: remove old-mqtt
+  containers:
+    pair-web: unchanged
+  files: unchanged
+  history: unchanged
+- step: install v1 pair
+  dialog:
+    web_port: 8099
+    requested_web_port: 8099
+    name_error: 'Container names already in use: pair-web (image traefik/whoami:v1.9.0). Remove or rename
+      those containers first.'
+    ports:
+    - 1883
+    - 8099
+  error: 'container names already in use: pair-web (image traefik/whoami:v1.9.0). Remove or rename those
+    containers first.'
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: remove pair-web
+  containers: {}
+  files: unchanged
+  history: unchanged
+- step: install v1 pair
+  dialog:
+    web_port: 8099
+    requested_web_port: 8099
+    ports:
+    - 1883
+    - 8099
+  containers:
+    pair-mqtt-1:
+      image: eclipse-mosquitto:2.0
+      state: running
+      ports:
+      - 1883:1883/tcp
+      restart: unless-stopped
+    pair-web:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      restart: unless-stopped
+    pair-worker-1:
+      image: alpine:3.20
+      state: running
+      restart: unless-stopped
+  files:
+    apps/pair/.env:
+      APP_DATA_DIR: /srv/data/pair
+      APP_PORT: '8099'
+      PGID: '1000'
+      PUID: '1000'
+      TZ: Europe/Sofia
+    apps/pair/compose.override.yaml:
+      services: {}
+    apps/pair/compose.yaml:
+      name: pair
+      services:
+        web:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+          container_name: pair-web
+        worker:
+          image: alpine:3.20
+          restart: unless-stopped
+          command: sleep infinity
+        mqtt:
+          image: eclipse-mosquitto:2.0
+          restart: unless-stopped
+          ports:
+          - 1883:1883
+  history: unchanged

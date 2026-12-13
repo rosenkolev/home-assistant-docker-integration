@@ -54,21 +54,96 @@ SYSTEMPATHS_UNCONFINED = "systempaths=unconfined"
 
 # service keys the engine applies; others are refused, not dropped
 SUPPORTED_KEYS = frozenset(
-    """blkio_config cap_add cap_drop cgroup cgroup_parent command container_name
-    configs cpu_period cpu_quota cpu_rt_period cpu_rt_runtime cpu_shares cpus cpuset
-    depends_on deploy device_cgroup_rules devices dns dns_opt dns_search domainname
-    entrypoint env_file environment expose extends extra_hosts gpus group_add
-    healthcheck hostname image init ipc labels logging mac_address mem_limit
-    mem_reservation mem_swappiness memswap_limit network_mode networks
-    oom_kill_disable oom_score_adj pid pids_limit ports privileged profiles
-    pull_policy read_only restart runtime scale secrets security_opt shm_size
-    stdin_open stop_grace_period stop_signal storage_opt sysctls tmpfs tty ulimits
-    user userns_mode uts volumes volumes_from working_dir""".split()
+    [
+        "blkio_config",
+        "cap_add",
+        "cap_drop",
+        "cgroup",
+        "cgroup_parent",
+        "command",
+        "container_name",
+        "configs",
+        "cpu_period",
+        "cpu_quota",
+        "cpu_rt_period",
+        "cpu_rt_runtime",
+        "cpu_shares",
+        "cpus",
+        "cpuset",
+        "depends_on",
+        "deploy",
+        "device_cgroup_rules",
+        "devices",
+        "dns",
+        "dns_opt",
+        "dns_search",
+        "domainname",
+        "entrypoint",
+        "env_file",
+        "environment",
+        "expose",
+        "extends",
+        "extra_hosts",
+        "gpus",
+        "group_add",
+        "healthcheck",
+        "hostname",
+        "image",
+        "init",
+        "ipc",
+        "labels",
+        "logging",
+        "mac_address",
+        "mem_limit",
+        "mem_reservation",
+        "mem_swappiness",
+        "memswap_limit",
+        "network_mode",
+        "networks",
+        "oom_kill_disable",
+        "oom_score_adj",
+        "pid",
+        "pids_limit",
+        "ports",
+        "privileged",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "runtime",
+        "scale",
+        "secrets",
+        "security_opt",
+        "shm_size",
+        "stdin_open",
+        "stop_grace_period",
+        "stop_signal",
+        "storage_opt",
+        "sysctls",
+        "tmpfs",
+        "tty",
+        "ulimits",
+        "user",
+        "userns_mode",
+        "uts",
+        "volumes",
+        "volumes_from",
+        "working_dir",
+    ]
 )
 # keys with no effect for a single Linux container here (`build`: the image is used)
 IGNORED_KEYS = frozenset(
-    """annotations attach build cpu_count cpu_percent credential_spec develop
-    isolation platform""".split()
+    [
+        "annotations",
+        "attach",
+        "build",
+        "cpu_count",
+        "cpu_percent",
+        "credential_spec",
+        "develop",
+        "isolation",
+        "platform",
+    ]
 )
 
 _VAR = re.compile(
@@ -95,11 +170,14 @@ def parse_env_file(text: str) -> dict[str, str]:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+
         if line.startswith("export "):
             line = line[7:].lstrip()
+
         key, sep, value = line.partition("=")
         if not sep:
             continue
+
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] == '"':
             value = (
@@ -112,7 +190,9 @@ def parse_env_file(text: str) -> dict[str, str]:
             value = value[1:-1]
         elif " #" in value:
             value = value.split(" #", 1)[0].rstrip()
+
         values[key.strip()] = value
+
     return values
 
 
@@ -120,30 +200,39 @@ def interpolate(value, env: dict[str, str]):
     """Replace ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?err} and $VAR."""
     if isinstance(value, dict):
         return {k: interpolate(v, env) for k, v in value.items()}
+
     if isinstance(value, list):
         return [interpolate(v, env) for v in value]
+
     if not isinstance(value, str) or "$" not in value:
         return value
 
     def replace(match: re.Match) -> str:
         if match["escaped"]:
             return "$"
+
         if match["named"]:
             return env.get(match["named"], "")
+
         parsed = _BRACED.fullmatch(match["braced"])
         if parsed is None:
             return env.get(match["braced"], "")
+
         name, op, arg = parsed.groups()
         current = env.get(name)
         if op is None:
             return current or ""
+
         unset = current is None or (op.startswith(":") and current == "")
         if op.endswith("-"):
             return interpolate(arg, env) if unset else current
+
         if op.endswith("?"):
             if unset:
                 raise ComposeError(f"variable {name} is required: {arg}")
+
             return current
+
         return "" if unset else interpolate(arg, env)
 
     return _VAR.sub(replace, value)
@@ -167,8 +256,10 @@ class ComposeLoader(GuardedLoader):
 def _construct_override(loader: yaml.SafeLoader, node: yaml.Node) -> Override:
     if isinstance(node, yaml.SequenceNode):
         return Override(loader.construct_sequence(node, deep=True))
+
     if isinstance(node, yaml.MappingNode):
         return Override(loader.construct_mapping(node, deep=True))
+
     return Override(loader.construct_scalar(node))
 
 
@@ -183,8 +274,10 @@ class ComposeDumper(yaml.SafeDumper):
 def _represent_override(dumper: yaml.SafeDumper, data: Override) -> yaml.Node:
     if isinstance(data.value, list):
         return dumper.represent_sequence("!override", data.value)
+
     if isinstance(data.value, dict):
         return dumper.represent_mapping("!override", data.value)
+
     return dumper.represent_scalar("!override", str(data.value))
 
 
@@ -195,17 +288,20 @@ ComposeDumper.add_representer(
 
 
 def load_yaml(text: str):
-    return yaml.load(text, Loader=ComposeLoader)  # noqa: S506 (a SafeLoader)
+    return yaml.load(text, Loader=ComposeLoader)
 
 
 def untag(value):
     """Resolve merge tags in a value that has nothing to merge with."""
     if isinstance(value, Override):
         return untag(value.value)
+
     if isinstance(value, dict):
         return {k: untag(v) for k, v in value.items() if not isinstance(v, Reset)}
+
     if isinstance(value, list):
         return [untag(v) for v in value]
+
     return value
 
 
@@ -243,7 +339,9 @@ def merge(base, override):
                 result[key] = {**as_mapping(result[key]), **as_mapping(value)}
             else:
                 result[key] = merge(result[key], value)
+
         return result
+
     return override
 
 
@@ -251,10 +349,12 @@ def as_mapping(value) -> dict:
     """Compose environment or labels as a dict; `KEY` alone maps to None."""
     if isinstance(value, dict):
         return dict(value)
+
     result = {}
     for item in value or []:
         key, sep, val = str(item).partition("=")
         result[key] = val if sep else None
+
     return result
 
 
@@ -311,11 +411,15 @@ def load_model(
             # PyYAML calls the text "<unicode string>": name the file instead
             detail = str(err).replace('"<unicode string>"', posixpath.basename(name))
             raise ComposeError(f"{name} is not valid YAML: {detail}") from err
+
         if not isinstance(loaded, dict):
             raise ComposeError(f"{name} is not a compose file")
+
         if "include" in loaded:
             raise ComposeError(f"'include' is not supported ({name})")
+
         data = merge(data, loaded)
+
     data = untag(data)
 
     defined = data.get("services") or {}
@@ -337,10 +441,12 @@ def load_model(
         if service.get("profiles"):
             inactive[name] = service  # profiles are opt-in and none is active
             continue
+
         if not service.get("image"):
             raise ComposeError(
                 f"service '{name}' has no image ('build' is not supported)"
             )
+
         services[name] = service
 
     model = ComposeModel(
@@ -360,6 +466,7 @@ def load_model(
     if read_file is not None:
         for service in services.values():
             service["_env_file_values"] = _read_env_files(model, service, read_file)
+
     return model
 
 
@@ -379,8 +486,10 @@ def _extend(
     spec = service.pop("extends", None)
     if not spec:
         return service
+
     if isinstance(spec, str):
         spec = {"service": spec}
+
     base = spec.get("service")
     source, base_directory = services, directory
     if file := spec.get("file"):
@@ -389,16 +498,21 @@ def _extend(
             text = read_file(path) if read_file else None
             if text is None:
                 raise ComposeError(f"service '{name}': extends file {file} not found")
+
             loaded = untag(load_yaml(text) or {})
             files[path] = (
                 loaded.get("services") if isinstance(loaded, dict) else None
             ) or {}
+
         source, base_directory = files[path], posixpath.dirname(path)
+
     if base not in source:
         raise ComposeError(f"service '{name}': extends unknown service '{base}'")
+
     key = (id(source), base)
     if key in chain:
         raise ComposeError(f"service '{name}': extends loops at '{base}'")
+
     parent = _extend(base, source, base_directory, read_file, files, (*chain, key))
     return merge(parent, service)
 
@@ -419,8 +533,11 @@ def _read_env_files(model: ComposeModel, service: dict, read_file) -> dict[str, 
         if text is None:
             if required:
                 raise ComposeError(f"env_file {path} not found")
+
             continue
+
         values.update(parse_env_file(text))
+
     return values
 
 
@@ -430,8 +547,10 @@ def _read_env_files(model: ComposeModel, service: dict, read_file) -> dict[str, 
 def duration_ns(value) -> int | None:
     if value is None:
         return None
+
     if isinstance(value, (int, float)):
         return int(value * 1e9)
+
     total = sum(float(n) * _DURATION_NS[u] for n, u in _DURATION.findall(str(value)))
     return int(total)
 
@@ -439,19 +558,24 @@ def duration_ns(value) -> int | None:
 def size_bytes(value) -> int | None:
     if value is None:
         return None
+
     if isinstance(value, (int, float)):
         return int(value)
+
     match = _SIZE.match(str(value).strip())
     if not match:
         raise ComposeError(f"invalid size '{value}'")
+
     return int(float(match[1]) * _SIZE_MUL[match[2].lower()])
 
 
 def _split_command(value) -> list[str] | None:
     if value is None:
         return None
+
     if isinstance(value, list):
         return [str(v) for v in value]
+
     return shlex.split(str(value))
 
 
@@ -464,6 +588,7 @@ def _environment(service: dict) -> list[str]:
             values[key] = "true" if value else "false"
         else:
             values[key] = str(value)
+
     return [f"{k}={v}" for k, v in values.items()]
 
 
@@ -492,24 +617,29 @@ def parse_ports(ports: list) -> tuple[dict, dict]:
                 host_ip, (published, target) = "", parts
             else:
                 host_ip, published, target = "", "", parts[0]
+
             host_ip = host_ip.strip("[]")
             pairs = _expand_range(target, published)
+
         for target, published in pairs:
             key = f"{target}/{protocol}"
             exposed[key] = {}
             bindings.setdefault(key, []).append(
                 {"HostIp": host_ip, "HostPort": published}
             )
+
     return exposed, bindings
 
 
 def _expand_range(target: str, published: str) -> list[tuple[str, str]]:
     if "-" not in target:
         return [(target, published)]
+
     start, end = (int(x) for x in target.split("-"))
     if published and "-" in published:
         pstart = int(published.split("-")[0])
         return [(str(start + i), str(pstart + i)) for i in range(end - start + 1)]
+
     return [(str(p), published) for p in range(start, end + 1)]
 
 
@@ -526,8 +656,10 @@ def split_volume(text: str) -> tuple[str | None, str, str]:
     mode = ""
     if len(parts) > 2 and set(parts[-1].split(",")) <= VOLUME_MODES:
         mode = parts.pop()
+
     if len(parts) == 1:
         return None, parts[0], mode
+
     return ":".join(parts[:-1]), parts[-1], mode
 
 
@@ -545,8 +677,10 @@ def _resource_name(specs: dict[str, dict], project: str, key: str) -> str:
     spec = specs.get(key) or {}
     if spec.get("name"):
         return spec["name"]
+
     if spec.get("external"):
         return key
+
     return f"{project}_{key}"
 
 
@@ -581,6 +715,7 @@ def anonymous_mounts(
     for target in dict.fromkeys(path(t) for t in wanted):
         if target in taken:
             continue
+
         if target in previous:
             mounts.append(
                 {"Type": "volume", "Source": previous[target], "Target": target}
@@ -590,6 +725,7 @@ def anonymous_mounts(
             mounts.append(
                 {"Type": "volume", "Target": target, "VolumeOptions": options}
             )
+
     if not mounts:
         del host["Mounts"]
 
@@ -614,15 +750,19 @@ def parse_volumes(
                     | ({"TmpfsOptions": {"SizeBytes": size}} if size else {})
                 )
                 continue
+
             if kind == "bind":
                 binds.append(f"{model.resolve(source)}:{target}:{mode}")
                 continue
+
             if not source:
                 anonymous[target] = {}
                 continue
+
             options = [mode]
             if (volume.get("volume") or {}).get("nocopy"):
                 options.append("nocopy")
+
             binds.append(f"{_volume_name(model, source)}:{target}:{','.join(options)}")
             continue
 
@@ -631,10 +771,12 @@ def parse_volumes(
         if source is None:
             anonymous[target] = {}
             continue
+
         if is_bind_source(source):
             binds.append(f"{model.resolve(source)}:{target}:{mode}")
         else:
             binds.append(f"{_volume_name(model, source)}:{target}:{mode}")
+
     return binds, anonymous, mounts
 
 
@@ -650,6 +792,7 @@ def parse_devices(devices: list) -> list[dict]:
                 }
             )
             continue
+
         parts = str(device).split(":")
         result.append(
             {
@@ -658,17 +801,21 @@ def parse_devices(devices: list) -> list[dict]:
                 "CgroupPermissions": parts[2] if len(parts) > 2 else "rwm",
             }
         )
+
     return result
 
 
 def parse_healthcheck(health: dict | None) -> dict | None:
     if not health:
         return None
+
     if health.get("disable"):
         return {"Test": ["NONE"]}
+
     test = health.get("test")
     if isinstance(test, str):
         test = ["CMD-SHELL", test]
+
     result = {"Test": test}
     for key, api in (
         ("interval", "Interval"),
@@ -678,18 +825,22 @@ def parse_healthcheck(health: dict | None) -> dict | None:
     ):
         if health.get(key) is not None:
             result[api] = duration_ns(health[key])
+
     if health.get("retries") is not None:
         result["Retries"] = int(health["retries"])
+
     return result
 
 
 def parse_restart(value) -> dict:
     if not value or value == "no":
         return {"Name": "no"}
+
     name, _, retries = str(value).partition(":")
     policy = {"Name": name}
     if retries:
         policy["MaximumRetryCount"] = int(retries)
+
     return policy
 
 
@@ -697,6 +848,7 @@ def depends_on(service: dict) -> dict[str, str]:
     value = service.get("depends_on") or {}
     if isinstance(value, list):
         return {name: "service_started" for name in value}
+
     return {
         name: (spec or {}).get("condition", "service_started")
         for name, spec in value.items()
@@ -709,6 +861,7 @@ def required_dependencies(service: dict) -> set[str]:
     value = service.get("depends_on") or {}
     if isinstance(value, list):
         return set(value)
+
     return {
         name
         for name, spec in value.items()
@@ -720,11 +873,14 @@ def service_networks(model: ComposeModel, service: dict) -> dict[str, dict]:
     """Return {network name in Docker: endpoint config} for a service."""
     if service.get("network_mode"):
         return {}
+
     value = service.get("networks")
     if value is None:
         value = {"default": {}}
+
     if isinstance(value, list):
         value = {name: {} for name in value}
+
     result = {}
     for name, spec in value.items():
         spec = spec or {}
@@ -732,11 +888,15 @@ def service_networks(model: ComposeModel, service: dict) -> dict[str, dict]:
         ipam = {}
         if spec.get("ipv4_address"):
             ipam["IPv4Address"] = spec["ipv4_address"]
+
         if spec.get("ipv6_address"):
             ipam["IPv6Address"] = spec["ipv6_address"]
+
         if ipam:
             endpoint["IPAMConfig"] = ipam
+
         result[network_name(model, name)] = endpoint
+
     return result
 
 
@@ -764,6 +924,7 @@ def build_container_config(
     for port in service.get("expose") or []:
         spec = str(port)
         exposed.setdefault(spec if "/" in spec else f"{spec}/tcp", {})
+
     binds, anonymous, mounts = parse_volumes(model, service)
 
     deploy = service.get("deploy") or {}
@@ -785,6 +946,7 @@ def build_container_config(
     )
     if model.env_file:
         labels[LABEL_ENV_FILE] = model.env_file
+
     deps = depends_on(service)
     if deps:
         labels[LABEL_DEPENDS_ON] = ",".join(f"{k}:{v}:false" for k, v in deps.items())
@@ -845,11 +1007,13 @@ def build_container_config(
     )
     if mounts:
         host["Mounts"] = mounts
+
     if tmpfs := service.get("tmpfs"):
         host["Tmpfs"] = {
             path: options
             for path, _, options in (str(t).partition(":") for t in _as_list(tmpfs))
         }
+
     if logging := service.get("logging"):
         host["LogConfig"] = {
             "Type": logging.get("driver", "json-file"),
@@ -862,6 +1026,7 @@ def build_container_config(
         target = mode.split(":", 1)[1]
         if not containers or target not in containers:
             raise ComposeError(f"network_mode {mode}: service is not running")
+
         host["NetworkMode"] = f"container:{containers[target]}"
     elif mode:
         host["NetworkMode"] = mode
@@ -905,6 +1070,7 @@ def build_container_config(
         # set after _drop_none: empty lists are the point here
         config["HostConfig"]["MaskedPaths"] = []
         config["HostConfig"]["ReadonlyPaths"] = []
+
     config["Labels"][LABEL_CONFIG_HASH] = config_hash(config)
     return config
 
@@ -925,12 +1091,14 @@ def check_service(model: ComposeModel, name: str) -> None:
     ]
     if service.get("scale") not in (None, 1):
         keys.append("scale")
+
     if keys:
         raise ComposeError(
             f"service '{name}': {', '.join(sorted(keys))} "
             f"{'is' if len(keys) == 1 else 'are'} not supported; "
             "remove it from the compose file"
         )
+
     for kind in ("secrets", "configs"):
         _file_mounts(model, service, kind)
 
@@ -944,12 +1112,15 @@ def _file_mounts(model: ComposeModel, service: dict, kind: str) -> list[dict]:
         source = spec.get("source")
         if source not in defined:
             raise ComposeError(f"{kind[:-1]} '{source}' is not defined")
+
         path = defined[source].get("file")
         if not path:
             raise ComposeError(f"{kind[:-1]} '{source}': only 'file' is supported")
+
         target = str(spec.get("target") or source)
         if not target.startswith("/"):
             target = f"/run/secrets/{target}" if kind == "secrets" else f"/{target}"
+
         mounts.append(
             {
                 "Type": "bind",
@@ -958,6 +1129,7 @@ def _file_mounts(model: ComposeModel, service: dict, kind: str) -> list[dict]:
                 "ReadOnly": True,
             }
         )
+
     return mounts
 
 
@@ -972,11 +1144,14 @@ def _volumes_from(
         if text.startswith("container:"):
             result.append(text.removeprefix("container:"))
             continue
+
         name, _, mode = text.partition(":")
         if name not in model.services:
             raise ComposeError(f"volumes_from: service '{name}' is not defined")
+
         target = (containers or {}).get(name) or container_name(model, name)
         result.append(f"{target}:{mode}" if mode else target)
+
     return result or None
 
 
@@ -984,9 +1159,11 @@ def _micros(value) -> int | None:
     """CPU periods: microseconds, or a duration like `10ms`."""
     if value is None:
         return None
+
     text = str(value)
     if text.lstrip("-").isdigit():
         return int(text)
+
     return int(duration_ns(text) / 1000)
 
 
@@ -1051,14 +1228,17 @@ def _drop_none(data: dict) -> dict:
 def _extra_hosts(value) -> list[str] | None:
     if not value:
         return None
+
     if isinstance(value, dict):
         return [f"{k}:{v}" for k, v in value.items()]
+
     return [str(v).replace("=", ":", 1) for v in value]
 
 
 def _ulimits(value) -> list[dict] | None:
     if not value:
         return None
+
     result = []
     for name, limit in value.items():
         if isinstance(limit, dict):
@@ -1067,6 +1247,7 @@ def _ulimits(value) -> list[dict] | None:
             )
         else:
             result.append({"Name": name, "Soft": int(limit), "Hard": int(limit)})
+
     return result
 
 
@@ -1077,6 +1258,7 @@ def _device_requests(service: dict, reservations: dict) -> list[dict] | None:
         count = device.get("count")
         if count == "all" or (count is None and not device.get("device_ids")):
             count = -1
+
         requests.append(
             _drop_none(
                 {
@@ -1088,9 +1270,11 @@ def _device_requests(service: dict, reservations: dict) -> list[dict] | None:
                 }
             )
         )
+
     if gpus := service.get("gpus"):
         count = -1 if gpus == "all" else int(gpus)
         requests.append({"Count": count, "Capabilities": [["gpu"]]})
+
     return requests or None
 
 
@@ -1103,8 +1287,10 @@ def start_order(model: ComposeModel, services: list[str] | None = None) -> list[
     def visit(name: str):
         if name in order:
             return
+
         if name in visiting:
             raise ComposeError(f"dependency cycle at service '{name}'")
+
         visiting.add(name)
         service = model.services.get(name, {})
         # the containers a service takes files or its network from come first too
@@ -1114,14 +1300,17 @@ def start_order(model: ComposeModel, services: list[str] | None = None) -> list[
         mode = str(service.get("network_mode") or "")
         if mode.startswith("service:"):
             used.append(mode.split(":", 1)[1])
+
         for dep in [*depends_on(service), *used]:
             if dep in model.services:
                 visit(dep)
+
         visiting.discard(name)
         order.append(name)
 
     for name in wanted:
         visit(name)
+
     return order
 
 
@@ -1162,6 +1351,7 @@ class ComposeEngine:
         )
         if not images:
             return
+
         done = 0
 
         async def pull(image: str) -> None:
@@ -1189,9 +1379,11 @@ class ComposeEngine:
             name = network_name(model, key)
             if name not in names or name in existing:
                 continue
+
             spec = model.networks.get(key) or {}
             if spec.get("external"):
                 raise ComposeError(f"external network {name} not found")
+
             body = _drop_none(
                 {
                     "Name": name,
@@ -1222,6 +1414,7 @@ class ComposeEngine:
                         for c in ipam.get("config") or []
                     ],
                 }
+
             await self.client.async_network_create(body)
 
     async def _ensure_volumes(self, model: ComposeModel) -> None:
@@ -1230,8 +1423,10 @@ class ComposeEngine:
             name = _volume_name(model, key)
             if name in existing:
                 continue
+
             if spec.get("external"):
                 raise ComposeError(f"external volume {name} not found")
+
             await self.client.async_volume_create(
                 _drop_none(
                     {
@@ -1257,8 +1452,10 @@ class ComposeEngine:
         if info is None:
             await self.async_pull_image(image)
             info = await self.client.async_image_inspect(image)
+
         if info is None:
             raise ComposeError(f"image {image} not found")
+
         return info
 
     async def async_wait_for(
@@ -1266,6 +1463,7 @@ class ComposeEngine:
     ) -> None:
         if condition == "service_started":
             return
+
         loop = asyncio.get_running_loop()
         deadline = loop.time() + HEALTH_TIMEOUT
         while loop.time() < deadline:
@@ -1276,16 +1474,23 @@ class ComposeEngine:
                 health = (state.get("Health") or {}).get("Status")
                 if health == "healthy" or (health is None and state.get("Running")):
                     return
+
                 if health == "unhealthy":
                     raise ComposeError(f"dependency {name} is unhealthy")
+
                 if state.get("Status") in ("exited", "dead"):
                     raise ComposeError(f"dependency {name} stopped")
-            elif condition == "service_completed_successfully":
-                if state.get("Status") == "exited":
-                    if state.get("ExitCode") == 0:
-                        return
-                    raise ComposeError(f"dependency {name} failed")
+            elif (
+                condition == "service_completed_successfully"
+                and state.get("Status") == "exited"
+            ):
+                if state.get("ExitCode") == 0:
+                    return
+
+                raise ComposeError(f"dependency {name} failed")
+
             await asyncio.sleep(2)
+
         raise ComposeError(f"timeout waiting for {name} ({condition})")
 
     async def async_up(
@@ -1308,10 +1513,12 @@ class ComposeEngine:
         order = start_order(model, services)
         for name in order:
             check_service(model, name)  # before any container is touched
+
         await self._ensure_volumes(model)
         needed = set()
         for name in order:
             needed.update(service_networks(model, model.services[name]))
+
         await self._ensure_networks(model, needed)
 
         existing = await self.project_containers(model.project)
@@ -1323,9 +1530,11 @@ class ComposeEngine:
         for index, name in enumerate(order):
             if progress:
                 progress(f"Starting {name}", index / max(len(order), 1))
+
             for dep, condition in depends_on(model.services[name]).items():
                 if dep in running:
                     await self.async_wait_for(running[dep], condition, dep)
+
             if skip and name in skip:
                 # not recreated, but up like the rest of the app (an update of a
                 # stopped app starts it); also there for `network_mode: service:x`
@@ -1334,8 +1543,11 @@ class ComposeEngine:
                         await self.client.async_container_action(
                             current[0]["Id"], "start"
                         )
+
                     running[name] = current[0]["Id"]
+
                 continue
+
             running[name] = await self._apply_service(
                 model,
                 name,
@@ -1390,8 +1602,10 @@ class ComposeEngine:
         if keep is not None:
             for raw in old:
                 await self.async_remove(raw["Id"])
+
             if keep.get("State") != "running":
                 await self.client.async_container_action(keep["Id"], "start")
+
             return keep["Id"]
 
         anonymous_mounts(
@@ -1413,10 +1627,13 @@ class ComposeEngine:
                 old[0]["Id"], f"{target}{OLD_SUFFIX}"
             )
             kept[name] = old.pop(0)["Id"]
+
         for raw in old:
             await self.async_remove(raw["Id"])
+
         if replacing:
             await self.client.async_container_rename(container_id, target)
+
         networks = service_networks(model, model.services[name])
         for extra in list(networks)[1:]:
             endpoint = dict(networks[extra])
@@ -1424,9 +1641,11 @@ class ComposeEngine:
                 dict.fromkeys([name, *endpoint.get("Aliases", [])])
             )
             await self.client.async_network_connect(extra, container_id, endpoint)
+
         await self.client.async_container_action(container_id, "start")
         if started is not None:
             started.append(name)
+
         return container_id
 
     async def async_stop(self, container_id: str) -> None:
@@ -1446,20 +1665,24 @@ class ComposeEngine:
         """Remove the containers and networks of the project, and its volumes if asked."""
         for raw in await self.project_containers(project):
             await self.async_remove(raw["Id"], volumes)
+
         for network in await self.client.async_networks():
             if (network.get("Labels") or {}).get(LABEL_PROJECT) == project:
                 try:
                     await self.client.async_network_remove(network["Id"])
                 except DockerError as err:
                     _LOGGER.debug("Network %s kept: %s", network["Name"], err)
+
         if volumes:
             for volume in await self.client.async_volumes():
                 if (volume.get("Labels") or {}).get(LABEL_PROJECT) != project:
                     continue
+
                 try:
                     await self.client.async_volume_remove(volume["Name"])
                 except DockerError as err:
                     if err.status != 409:
                         raise
+
                     # shared with a container of another app: it stays for that one
                     _LOGGER.warning("Volume %s kept: %s", volume["Name"], err.message)

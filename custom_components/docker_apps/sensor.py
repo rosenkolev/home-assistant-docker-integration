@@ -29,15 +29,20 @@ APP_STATES = ["running", "partial", "starting", "unhealthy", "stopped", "updatin
 def app_status(containers, busy: str | None) -> str:
     if busy:
         return "updating"
+
     running = [c for c in containers if c.running]
     if not running:
         return "stopped"
+
     if any(c.health == "unhealthy" for c in running):
         return "unhealthy"
+
     if any(c.health == "starting" for c in running):
         return "starting"
+
     if len(running) < len(containers):
         return "partial"
+
     return "running"
 
 
@@ -136,6 +141,7 @@ class _AppStatsSensor(AppEntity, SensorEntity):
         values = self._values()
         if not values:
             return None
+
         return round(sum(values.values()), 2)
 
     @property
@@ -231,6 +237,7 @@ class HostReclaimableSensor(HostEntity, SensorEntity):
         disk = self.coordinator.data
         if not disk:
             return {}
+
         return {
             "images_size": disk.images_size,
             "images_unused": disk.images_unused,

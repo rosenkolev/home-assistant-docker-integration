@@ -122,6 +122,7 @@ async def test__settings_leave_profile_services_started_by_hand(manager):  # noq
 async def test__required_services_cant_be_turned_off(manager):  # noqa: F811
     with pytest.raises(AppError, match="required"):
         await install(manager, web=False)
+
     assert not manager.client.containers
 
 
@@ -213,6 +214,7 @@ async def test__a_broken_override_stops_an_update_before_any_change(manager, tmp
     history = list(manager.get("notes").history)
     with pytest.raises(AppError, match="compose.override.yaml is not valid YAML"):
         await update(manager, V2)
+
     assert "notes:1" in (folder / "compose.yaml").read_text("utf-8")
     assert manager.get("notes").history == history
     assert manager.get("notes").store["version"] == "1"
@@ -227,6 +229,7 @@ async def test__rollback_drops_a_service_only_the_newer_version_has(manager, tmp
     for on in (False, True):
         data = await manager.client.async_fetch()
         await manager.async_set_services(data.apps["notes"], {"cache": on}, data)
+
     override_file = tmp_path / "apps" / "notes" / "compose.override.yaml"
     assert "cache" in load_yaml(override_file.read_text("utf-8"))["services"]
 

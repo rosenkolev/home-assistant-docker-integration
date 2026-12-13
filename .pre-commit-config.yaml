@@ -19,9 +19,9 @@ repos:
         args: [--fix=auto]
 # the same ruff as requirements.txt, so the hook and CI agree
 -   repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.3
+    rev: v0.17.7
     hooks:
-    -   id: ruff
+    -   id: ruff-check
     -   id: ruff-format
         files: ^(custom_components|tests)/
 -   repo: https://github.com/DavidAnson/markdownlint-cli2

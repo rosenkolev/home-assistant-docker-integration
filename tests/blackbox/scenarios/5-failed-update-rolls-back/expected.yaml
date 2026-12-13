@@ -1,0 +1,58 @@
+- step: install v1 pair
+  dialog:
+    web_port: 8099
+    requested_web_port: 8099
+    ports:
+    - 8099
+  containers:
+    pair-web-1:
+      image: traefik/whoami:v1.10.0
+      state: running
+      ports:
+      - 8099:80/tcp
+      restart: unless-stopped
+    pair-worker-1:
+      image: alpine:3.20
+      state: running
+      restart: unless-stopped
+  files:
+    apps/pair/.env:
+      APP_DATA_DIR: /srv/data/pair
+      APP_PORT: '8099'
+      PGID: '1000'
+      PUID: '1000'
+      TZ: Europe/Sofia
+    apps/pair/compose.override.yaml:
+      services: {}
+    apps/pair/compose.yaml:
+      name: pair
+      services:
+        web:
+          image: traefik/whoami:v1.10.0
+          restart: unless-stopped
+          ports:
+          - ${APP_PORT}:80
+        worker:
+          image: alpine:3.20
+          restart: unless-stopped
+          command: sleep infinity
+  history: {}
+- step: unhealthy traefik/whoami:v1.10.1
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: update v2 pair
+  error: 'update failed and was rolled back: web is unhealthy'
+  containers: unchanged
+  files: unchanged
+  history: unchanged
+- step: check v2 pair
+  update:
+    available: true
+    installed: 1.10.0
+    latest: 1.10.1
+    changes:
+    - 'web: v1.10.0 -> v1.10.1'
+  containers: unchanged
+  files: unchanged
+  history: unchanged

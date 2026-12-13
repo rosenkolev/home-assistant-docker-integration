@@ -39,7 +39,9 @@ FORWARDED_EVENTS = {
 NORMAL_EXIT_CODES = (0, 130, 137, 143)
 LOG_READS = 4  # log reads at a time, after a start with many stopped containers
 # a log line that says why a container stopped
-ERROR_LINE = re.compile(r"\b(error|fatal|panic|exception|failed|denied)\b", re.I)
+ERROR_LINE = re.compile(
+    r"\b(error|fatal|panic|exception|failed|denied)\b", re.IGNORECASE
+)
 
 
 @dataclass
@@ -98,6 +100,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
             )
         except DockerError as err:
             raise UpdateFailed(f"Docker is not reachable: {err}") from err
+
         for container, inspect in zip(missing, inspects, strict=True):
             if isinstance(inspect, dict):
                 self._details[container.id] = {
@@ -106,6 +109,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
                 }
             else:
                 self._details.pop(container.id, None)
+
         await self._async_last_logs(
             [
                 c
@@ -120,6 +124,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
             for name, value in self._details.get(container.id, {}).items():
                 if name != "state":
                     setattr(container, name, value)
+
         return data
 
     async def _async_last_logs(self, failed: list) -> None:
@@ -141,6 +146,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
                 # the reason is a help, not worth failing the refresh for
                 _LOGGER.debug("No log of %s: %s", container.name, err)
                 return None
+
             lines = [line.strip() for line in text.splitlines() if line.strip()]
             errors = [line for line in lines if ERROR_LINE.search(line)]
             line = (errors or lines or [None])[-1]
@@ -165,6 +171,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
                 raise
             except (DockerError, OSError, ValueError) as err:
                 _LOGGER.debug("Docker event stream closed: %s", err)
+
             await asyncio.sleep(delay)
             delay = min(delay * 2, 300)
 
@@ -176,6 +183,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
             ("exec_", "top", "attach", "resize")
         ):
             return
+
         self._details.pop((event.get("Actor") or {}).get("ID", ""), None)
         if action in FORWARDED_EVENTS:
             name = attributes.get("name", "")
@@ -192,6 +200,7 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
                     "exit_code": attributes.get("exitCode"),
                 },
             )
+
         self.hass.async_create_task(self.async_request_refresh())
 
 
@@ -272,11 +281,13 @@ class UpdatesCoordinator(DataUpdateCoordinator[dict[str, AppUpdate]]):
     async def async_check_now(self, refresh_catalog: bool = False) -> None:
         if refresh_catalog:
             self.manager.registry.clear_cache()
+
         self.async_set_updated_data(await self._async_check(refresh_catalog))
 
     async def _async_check(self, refresh_catalog: bool) -> dict[str, AppUpdate]:
         if refresh_catalog:
             await self.catalog.async_refresh()
+
         results = await self.manager.async_check_updates(
             self.docker.data, self.catalog.apps
         )
@@ -299,7 +310,9 @@ class UpdatesCoordinator(DataUpdateCoordinator[dict[str, AppUpdate]]):
                     "reason": results[app_key].blocked,
                 },
             )
+
         # also for apps that are no longer managed or installed
         for app_key in self._on_hold - on_hold:
             ir.async_delete_issue(self.hass, DOMAIN, f"update_on_hold_{app_key}")
+
         self._on_hold = on_hold

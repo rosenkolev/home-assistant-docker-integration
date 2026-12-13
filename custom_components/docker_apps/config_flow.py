@@ -67,6 +67,7 @@ def suggest_folders(containers: list[dict]) -> tuple[str, str]:
     )
     if not dirs:
         return DEFAULT_APPS_ROOT, DEFAULT_DATA_ROOT
+
     parents = {posixpath.dirname(d.rstrip("/")) for d in dirs}
     apps_root = parents.pop() if len(parents) == 1 else posixpath.commonpath(dirs)
     if apps_root in ("", "/"):
@@ -91,10 +92,13 @@ def detect_kind(url: str) -> str | None:
     lower = url.lower()
     if url in KNOWN_REPOSITORIES:
         return KNOWN_REPOSITORIES[url][0]
+
     if "tipi" in lower:
         return KIND_RUNTIPI
+
     if "casaos" in lower:
         return KIND_CASAOS
+
     return None
 
 
@@ -148,6 +152,7 @@ class DockerAppsConfigFlow(ConfigFlow, domain=DOMAIN):
                 title=DEFAULT_NAME,
                 data={**self._data, **user_input},
             )
+
         apps_root, data_root = self._suggested
         return self.async_show_form(
             step_id="folders",
@@ -179,12 +184,16 @@ class DockerAppsOptionsFlow(OptionsFlow):
                 parse_owner(user_input[CONF_FILE_OWNER])
             except ValueError:
                 errors[CONF_FILE_OWNER] = "invalid_owner"
+
             if not errors:
                 return self.async_create_entry(data=user_input)
+
             current = {**current, **user_input}
+
         untracked = current.get(CONF_UNTRACKED)
         if untracked is None:
             untracked = list(DEFAULT_UNTRACKED)
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -237,6 +246,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
             entry = self._get_entry()
             if any(s.data.get(CONF_REPO_URL) == url for s in entry.subentries.values()):
                 return self.async_abort(reason="already_configured")
+
             if kind not in KINDS:
                 errors[CONF_REPO_KIND] = "unknown_kind"
             else:
@@ -244,6 +254,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                     name = KNOWN_REPOSITORIES[url][1]
                 else:
                     name = default_name(url)
+
                 repository = Repository(url=url, kind=kind, name=name)
                 try:
                     apps, _, info = await async_fetch_repository(
@@ -259,6 +270,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                         # the name the store gives itself (CasaOS store-config.json)
                         if info:
                             name = info.text("name", self.hass.config.language)
+
                         return self.async_create_entry(
                             title=f"{name} ({len(apps)} apps)",
                             data={
@@ -312,10 +324,12 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             if entry.state is not ConfigEntryState.LOADED:
                 return self.async_abort(reason="not_loaded")
+
             runtime = entry.runtime_data
             new_url = (user_input.get(CONF_REPO_URL) or url).strip().rstrip("/")
             if new_url != url:
                 return await self._async_move(entry, subentry, url, new_url)
+
             await runtime.catalog.async_refresh()
             # store app updates show up after the check, without holding the form
             self.hass.async_create_task(runtime.updates.async_check_now())
@@ -332,6 +346,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
                 return self.async_update_and_abort(
                     entry, subentry, title=count_in_title(subentry.title, count)
                 )
+
         return self._reconfigure_form(url, errors)
 
     def _reconfigure_form(self, url: str, errors: dict) -> SubentryFlowResult:
@@ -351,6 +366,7 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
             if s.subentry_id != subentry.subentry_id
         ):
             return self.async_abort(reason="already_configured")
+
         kind = subentry.data[CONF_REPO_KIND]
         old_name = subentry.data.get("name") or ""
         name = KNOWN_REPOSITORIES.get(new_url, (None, default_name(new_url)))[1]
@@ -363,15 +379,19 @@ class RepositorySubentryFlow(ConfigSubentryFlow):
         except (CatalogError, OSError, TimeoutError, ValueError) as err:
             self._error = str(err)
             return self._reconfigure_form(new_url, {"base": "cannot_fetch"})
+
         if not apps:
             return self._reconfigure_form(new_url, {"base": "no_apps"})
+
         # the name the store gives itself, as when it is added
         if info:
             name = info.text("name", self.hass.config.language)
+
         # a title the user renamed keeps its name
         title = count_in_title(subentry.title, len(apps))
         if re.fullmatch(rf"{re.escape(old_name)} \(\d+ apps\)", subentry.title):
             title = f"{name} ({len(apps)} apps)"
+
         await entry.runtime_data.manager.async_move_repository(
             repo_id_for(url), repo_id_for(new_url)
         )

@@ -30,9 +30,11 @@ def parse_owner(value: str | None) -> tuple[int, int] | None:
     value = (value or "").strip()
     if not value:
         return None
+
     uid, sep, gid = value.partition(":")
     if not uid.isdigit() or (sep and not gid.isdigit()):
         raise ValueError(f"not uid:gid: {value}")
+
     return int(uid), int(gid or uid)
 
 

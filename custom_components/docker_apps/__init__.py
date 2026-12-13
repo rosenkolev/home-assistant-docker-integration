@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.frontend import add_extra_js_url, async_remove_panel
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -136,6 +136,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
     )
     if await manager.async_check_self_update_at_start():
         manager.start_task(manager.async_watch_self_update(), f"{DOMAIN} self-update")
+
     catalog = Catalog(hass, entry.entry_id, session)
     await catalog.async_load(_repositories(entry))
 
@@ -247,6 +248,7 @@ async def _async_entry_updated(
     if dict(entry.options) != runtime.options:
         hass.config_entries.async_schedule_reload(entry.entry_id)
         return
+
     repositories = _repositories(entry)
     if {r.id for r in repositories} != set(runtime.catalog.repositories):
         await runtime.catalog.async_load(repositories)
@@ -288,6 +290,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) 
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         async_remove_panel(hass, PANEL_URL, warn_if_unknown=False)
+
     return unloaded
 
 
@@ -304,10 +307,12 @@ async def async_remove_config_entry_device(
     """Allow removing the device of an app that no longer exists."""
     if host_identifier(entry.entry_id) in device.identifiers:
         return False
+
     data = entry.runtime_data.docker.data
     if any(
         app_identifier(entry.entry_id, key) in device.identifiers for key in data.apps
     ):
         return False
+
     async_forget_app(entry, device)
     return True

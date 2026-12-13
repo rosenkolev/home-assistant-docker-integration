@@ -8,6 +8,7 @@ import tarfile
 import pytest
 
 from custom_components.docker_apps import catalog as catalog_module
+from custom_components.docker_apps._store import StoreApp
 from custom_components.docker_apps.catalog import (
     CATALOG_FORMAT,
     Catalog,
@@ -16,7 +17,6 @@ from custom_components.docker_apps.catalog import (
     async_fetch_repository,
     default_name,
 )
-from custom_components.docker_apps._store import StoreApp
 from tests.unit.test_apps import MemoryStore
 
 CASAOS = Repository("https://github.com/IceWhaleTech/CasaOS-AppStore", "casaos", "A")
@@ -90,6 +90,7 @@ def casaos_archive(extra: dict[str, bytes] | None = None) -> bytes:
             info = tarfile.TarInfo(name)
             info.size = len(body)
             archive.addfile(info, io.BytesIO(body))
+
     return buffer.getvalue()
 
 
