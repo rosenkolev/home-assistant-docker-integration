@@ -552,7 +552,7 @@ async def test__failed_health_after_start_rolls_back_only_apps_without_data(
     await manager.async_configure("immich", managed=True)
     update = (await manager.async_check_updates(data, {}))["immich"]
 
-    async def unhealthy(_project):
+    async def unhealthy(_project, **_):
         raise AppError("immich-server is unhealthy")
 
     monkeypatch.setattr(manager, "_async_wait_healthy", unhealthy)
@@ -605,7 +605,7 @@ async def test__undoing_an_update_leaves_the_other_services_alone(
     database["Labels"]["com.docker.compose.config-hash"] = "from-docker-compose"
     update = (await manager.async_check_updates(data, {}))["immich"]
 
-    async def unhealthy(_project):
+    async def unhealthy(_project, **_):
         raise AppError("immich-server is unhealthy")
 
     monkeypatch.setattr(manager, "_async_wait_healthy", unhealthy)

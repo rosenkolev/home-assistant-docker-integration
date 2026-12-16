@@ -63,8 +63,28 @@ A service of a **Managed app** that does not move with the app's updates, such a
 _Avoid_: untracked image
 
 **Requirement**:
-An **App** or a port that must be up before another **App** starts.
+An **App**, a port or a **Device requirement** that must be up before another **App** starts. The app's author sets it; an optional one is used only when it is there.
 _Avoid_: dependency (that word is for compose `depends_on` between services of one app)
+
+**Device requirement**:
+A device on the **Docker host**, such as `/dev/cec1`, that must exist before an **App** starts. Host folders are never requirements.
+
+**Ignored requirement**:
+A **Requirement** that was missing when the user installed the **App** anyway. The app starts without it while it is missing.
+_Avoid_: forced install
+
+**Dependent app**:
+An **App** that has another **App** as a **Requirement**. It is stopped while that app updates and started again after.
+
+**Job**:
+A **Service** that runs only on its schedule or on demand, then stops. Starting its **App** does not start it.
+_Avoid_: cron job, task, scheduled app
+
+**Schedule**:
+When a **Job** runs. It lives in a Home Assistant automation that the user can edit; the integration creates it once and never overwrites it.
+
+**Service variable**:
+An install variable that belongs to an **Optional service**. It is asked for only when that service is on.
 
 ## Updates
 
@@ -73,7 +93,7 @@ Moving an **App** to a new version: all its tracked **Services** change together
 _Avoid_: package update
 
 **Variant**:
-A build of an image for a CPU or GPU, shown as a tag suffix (`-rockchip`, `-rknn`). An **App update** keeps the variant.
+A build of an image for a CPU or GPU, shown as a tag suffix (`-rockchip`, `-rknn`). The integration picks it from the host hardware unless the user sets one. An **App update** keeps the variant.
 _Avoid_: flavor, edition
 
 **Upstream compose**:

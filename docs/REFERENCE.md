@@ -34,11 +34,12 @@ About **5 entities per app**, no matter how many containers the app has. Contain
 
 | Entity | Description |
 | - | - |
-| `sensor.<app>_status` | `running`, `partial`, `starting`, `unhealthy`, `stopped` or `updating`. The `containers` attribute lists each container's state, health, image, start time and restarts. |
+| `sensor.<app>_status` | `running`, `partial`, `starting`, `unhealthy`, `stopped`, `updating` or `scheduled` (an app of [jobs](#jobs) only, while none runs). Jobs don't count for the others. The `containers` attribute lists each container's state, health, image, start time and restarts. |
 | `sensor.<app>_cpu` | CPU of all containers of the app, in % of the whole host (all cores) |
 | `sensor.<app>_memory` | Memory of all containers of the app |
 | `switch.<app>_running` | Start or stop the whole app |
 | `button.<app>_restart` | Restart the app |
+| `button.<app>_run_<job>` | Run a [job](#jobs) now; the press waits until it is done |
 | `update.<app>_update` | Only for managed apps, see [Updates](#updates) |
 | `sensor.docker_<host>_running_containers` | Running containers on the host |
 | `sensor.docker_<host>_images` | Images on the host |
@@ -48,7 +49,7 @@ Each app is a device, linked to the Docker host device. The device page has a **
 
 ## Updates
 
-Each app has a **Managed** option:
+An app is managed while **Check for updates** is on in its **Settings…**:
 
 | | Unmanaged | Managed |
 | --- | --- | --- |
@@ -60,7 +61,8 @@ Each app has a **Managed** option:
 For a managed app:
 
 * **Same kind of tag:** `v2.1.0` moves to `v2.2.0`, never to `latest` or a release candidate. Floating tags such as `latest` are checked by image digest.
-* **Same variant:** an image built for a CPU or GPU keeps its tag suffix: `v2.1.0-rknn` moves to `v2.2.0-rknn`.
+* **Same variant:** an image built for a CPU or GPU keeps its tag suffix: `v2.1.0-rknn` moves to `v2.2.0-rknn`. An app that lists its [variants](#image-variants) keeps the one chosen.
+* **Apps that require it:** the running apps that require the app (`requires`) are stopped before its update and started again after it, also when the update failed and was rolled back. The update dialog names them.
 * **One app update:** all tracked services of the app move together. When the version comes from `.env` (`image: immich-server:${IMMICH_VERSION}`), the `.env` value changes; otherwise only the `image:` line changes, so comments and layout stay.
 * **Untracked images:** databases (postgres, mysql, mariadb, mongo, ...) and caches (redis, valkey, memcached, ...) are not updated with the app. Change the list in the integration options, or use the **Track** toggle per service in the panel. Untracked services still show when a newer version exists, and can be updated alone.
 * **Upstream compose (optional, per app):** the URL of the app's compose file for each release, with `{version}`, for example `https://github.com/immich-app/immich/releases/download/{version}/docker-compose.yml`. Services that the new version needs in a newer version are then updated with it. If it needs a new **database major version**, the update is **on hold**: Install is refused and a repair explains how to upgrade the database first.
@@ -95,19 +97,20 @@ compose.override.yaml   # your changes (devices, extra volumes, ...), kept acros
 
 Store apps are managed: when the store publishes a new version, it shows in **Settings > Updates**.
 
-The install dialog checks the app's ports first. When the web port is taken, the next free one is filled in; a taken fixed port blocks the install. A fixed container name (`container_name`) held by a container outside the app (a test container started by hand) stops an install or update before any change; the error names that container and its image. Apps that only work over HTTPS (linuxserver.io desktop images such as VS Code) open with `https://`. An install keeps running when the page is closed; the store shows it as **Installing…**, and a failed install leaves a notification.
+The install dialog checks the app's ports first. When the web port is taken, the next free one is filled in; a taken fixed port blocks the install. A fixed container name (`container_name`) held by a container outside the app (a test container started by hand) stops an install or update before any change; the error names that container and its image. Apps that only work over HTTPS (linuxserver.io desktop images such as VS Code) open with `https://`. The dialog lists the [requirements](#requirements) with their state: a missing required app, device or port blocks the install until you turn on **Install anyway**. An install keeps running when the page is closed; the store shows it as **Installing…**, and a failed install leaves a notification.
 
 ## App settings
 
-The app menu in the panel has two dialogs for apps with a `compose.override.yaml` (every store app):
+The app menu in the panel has dialogs for apps with a `compose.override.yaml` (every store app):
 
-* **Settings & passwords:** the environment variables of each container, as compose resolves them. Passwords are hidden until you show them; every value has a copy button.
+* **Variables & Passwords:** the environment variables of each container, as compose resolves them. Passwords are hidden until you show them; every value has a copy button.
 * **About:** the store's description, notes and links, and, like the install dialog, what the app requires, its containers (optional ones on or off), its entities, the ports it publishes and the host access allowed on install.
 * **Folders & volumes:** the folders and Docker volumes of each container. Add a host folder or a named volume, optionally read-only; suggestions list the folders of Home Assistant, the Docker volumes and the folders other apps use. The folders that come with the app are locked: removing them can lose the app's data.
 
 Saving writes only your changes to `compose.override.yaml` and recreates the changed containers. If the new containers can't be created, the file is put back and the app keeps running as before.
 
-* **Services:** turn the optional services of an app on or off (see below). A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first.
+* **Settings:** check for updates, show the app in the app launcher, and turn its optional services on or off (see below), saved together. The other services are listed for information. **Save** works only while something is changed, as in the other dialogs of the app menu. A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first. Turning on a service of a store app asks for the variables of that service.
+* **Image variant:** for an app with [variants](#image-variants): run another build of its image. The new tags are written to the compose files as an update (backed up, rolled back when the app doesn't come up), the choice to `compose.override.yaml`.
 
 ## The x-docker-apps block
 
@@ -132,6 +135,9 @@ x-docker-apps:
     - key: BT_NAME
       label: Name that phones show
       default: Speaker
+    - key: CEC_NAME
+      label: Name on the TV
+      service: cec            # asked only while the optional service cec is on
 
   requires:                  # started or checked before this app starts
     - app: mosquitto         # an installed app, by name or store id
@@ -140,6 +146,14 @@ x-docker-apps:
       start: true            # start it when it is stopped (default)
       required: true         # false: used when installed, else the app starts without it
     - port: 192.168.0.10:1883  # must answer before the app starts
+    - device: /dev/cec1      # must exist on the host (default timeout 1m)
+
+  variants:                  # builds of the image for some hardware, see below
+    - name: rockchip
+      tag: "{tag}-rockchip"  # {tag}: the tag in the compose file
+      when: chip:rockchip    # or a list: any of them
+      services: [speaker]    # default: every service
+    - name: default          # no `when`: for any host
 
   mqtt: true                 # the broker of the MQTT integration, see below
 
@@ -185,11 +199,23 @@ services:
       description: Holds the catalog.   # or one per language
       optional: true         # false (default): always on, no switch
       enabled: true          # false: off after install, can be turned on
+  backup:
+    image: backup:1
+    restart: "no"            # a job runs and stops
+    x-docker-apps:
+      job:                   # see Jobs below
+        schedule: { at: "03:30", days: [mon, thu] }   # or { every: 6h }: a divisor of an hour or a day; none: on demand
+        mode: exit           # exit (default): until it stops; duration: for run_for
+        run_for: 30m         # for mode duration
+        timeout: 1h          # mode exit: stopped and failed after this (default 1h)
+        requires: [db]       # apps started for the run only, stopped after it
 ```
+
+**Apps you write.** The app info works for your own compose projects too: the panel, the app launcher and the app's device show its `title` and `icon`, and **About…** shows its `tagline`, `description`, `category` and `website`. All are optional.
 
 **Store format.** A Docker Apps repository holds one folder per app with a `compose.yaml` whose `x-docker-apps` has a `title`. Compose files use `${APP_DATA_DIR}` for the app's data folder and `${APP_PORT}` for the web port. `title`, `tagline`, `description`, `tips` and `release_notes` can be given per language (`title: {en: Wiki, bg: Уики}`). See [Create your own app repository](create-a-repository.md).
 
-**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Services…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on an optional one should mark it `required: false` (compose 2.20+): it starts after it when it is on, and alone when it is off, also with `docker compose` on the host. Without it, turning the optional service off asks first, as the other one needs it.
+**Optional services.** A service with `optional: true` gets a switch in the install dialog and in **Settings…**. A service with a compose `profiles` key counts as optional and off. The choice is kept in `compose.override.yaml` as compose profiles (`profiles: [off]` for off), so `docker compose` on the host runs the same services. `optional: false` with `enabled: false` is refused. A service that depends on an optional one should mark it `required: false` (compose 2.20+): it starts after it when it is on, and alone when it is off, also with `docker compose` on the host. Without it, turning the optional service off asks first, as the other one needs it.
 
 ```yaml
 services:
@@ -198,9 +224,45 @@ services:
       mosquitto: { condition: service_started, required: false }
 ```
 
-**Dependencies.** Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps and ports in `requires`, then starts its services in `depends_on` order with their conditions. A restart of Home Assistant's own app restarts the Home Assistant container last. The app card shows **waiting for …** meanwhile. An app with `required: false` (an MQTT broker the app can also find elsewhere) is started first when it is installed; when it isn't, the app starts without it. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+**Variables of optional services.** A variable with `service:` (one service or a list) belongs to optional services: the install dialog shows it only while one of them is on, and it is required only then. Its default still goes to `.env`. Turning the service on later in **Settings…** asks for it. CasaOS and Runtipi stores have no such link.
 
-**MQTT.** With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`: the service also gets `extra_hosts: [host.docker.internal:host-gateway]` (it replaces the package's own `extra_hosts` of that service). A broken `compose.override.yaml` stops an install or update before any change; fix it first. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
+### Requirements
+
+Starting an app (its switch, the panel, an install, update or settings change) first starts or waits for the apps, ports and devices in `requires`, then starts its services in `depends_on` order with their conditions. A restart of Home Assistant's own app restarts the Home Assistant container last. The app card shows **waiting for …** meanwhile. An app with `required: false` (an MQTT broker the app can also find elsewhere) is started first when it is installed; when it isn't, the app starts without it. Apps that require each other are refused. Stopping or removing an app that others require warns first.
+
+* **Devices.** `device: /dev/cec1` waits until the device exists on the Docker host, such as a USB adapter that shows up late after a boot. It is checked in a short-lived helper container from Home Assistant's own image, with the host's `/dev` mounted read-only (when Home Assistant is no container, it looks itself). Host folders are not requirements.
+* **After a reboot.** Docker starts every app at once, so an app can start before what it requires is ready and stay broken. When an app started up to 10 minutes before an app it requires was ready (running, or healthy with `condition: healthy`), it is restarted once, after it. An app that requires another one restarted much later is left alone: it ran without it.
+* **Updates.** The running apps that require an app are stopped while it updates or rolls back, and started again after it.
+* **Missing on install.** An install is refused before anything is pulled while a required app is not installed, a device is not there or a port doesn't answer. A port is not judged while a required app is stopped, as it can be the port of that app. **Install anyway** (or `ignore_requirements: true` in `docker_apps.install`) installs the app without what is missing; this is remembered, so each later start goes on without it while it is missing. Only a port is still waited for when a required app was started just before, as it can be the port of that app; the app starts also when the port stays silent. An app with `start: false` counts as missing while it is stopped. Installing again into the folder of an earlier install checks the list as its `compose.override.yaml` has it. The MQTT integration is shown in the list, but never blocks an install.
+* **Changing the list.** The panel only shows it, in **About…**. To change it, set `x-docker-apps: {requires: !override [...]}` in `compose.override.yaml`.
+
+### MQTT
+
+With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`: the service also gets `extra_hosts: [host.docker.internal:host-gateway]` (it replaces the package's own `extra_hosts` of that service). A broken `compose.override.yaml` stops an install or update before any change; fix it first. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
+
+When the settings of the MQTT integration change (a new password, another broker), every app with `mqtt` gets the new values in its `.env` 10 seconds later, and the running ones are recreated with them. An app you wrote gets them only for the variables its `.env` already has.
+
+### Image variants
+
+Some images come in builds for a chip or a GPU (Frigate: `-rockchip`, `-tensorrt`, `-rocm`). `variants` lists them in order; the first whose `when` the host has is installed, else the one without `when`, else the image as the compose file has it. The conditions:
+
+| Condition | The Docker host has |
+| - | - |
+| `arch:amd64`, `arch:arm64`, `arch:arm` | this CPU architecture (from Docker) |
+| `chip:rockchip`, `chip:rk3588`, ... | this maker or chip in its device tree (`/proc/device-tree/compatible`) |
+| `gpu:nvidia` | the NVIDIA runtime in Docker, or an NVIDIA graphics card |
+| `gpu:amd`, `gpu:intel` | a graphics card of that maker (`/sys/class/drm`), or `/dev/kfd` for AMD |
+| `gpu:rockchip` | a Rockchip NPU (`/dev/rknpu`) |
+
+The hardware is read once, in a short-lived helper container like the one for devices. The install dialog offers the variants with the one for the host chosen. The choice is kept in `compose.override.yaml` (`x-docker-apps: {variant: rockchip}`), so updates keep it; change it with **Image variant…** or `docker_apps.set_variant`.
+
+### Jobs
+
+A job is a service that runs on its schedule or on demand, then stops: a backup, a clean-up, a sync. It needs `restart: "no"` (or `on-failure`). Starting the app doesn't start it: an install or update makes its container without starting it. The app card lists each job with how its last run went, **Schedule…** and **Run now**; `button.<app>_run_<job>` runs it too.
+
+* **Schedule.** The schedule is a Home Assistant automation made from the blueprint **Docker Apps job** (installed in `blueprints/automation/docker_apps/`). Change its trigger, conditions, time limit and what to do when it fails in the automation editor; Docker Apps makes the automation once and never writes it again. Its traces are the job's runs. A job of an app you wrote gets its automation when it is first seen, when it has a `schedule`. A store app's job gets one only when you tick it in the install dialog, or later with **Schedule…** (`docker_apps.schedule_job`); a deleted automation is not made again by itself. A job without `schedule` runs only on demand until you schedule it (daily at 03:00 to start with). Automations must be in `automations.yaml`, as the automation editor keeps them.
+* **A run.** `docker_apps.run_job` starts the job (and the apps it requires for the run), waits, and returns `ok`, `exit_code`, `duration` and the last log lines. A run fails when the job stops with another code than 0, runs past its time limit (it is stopped), or doesn't start; the action then fails and fires `docker_apps_event` with `type: job`, `action: failed`.
+* **Status.** The status of an app leaves its jobs out; an app of jobs only is `scheduled` while none runs, and counts as ready for apps that require it.
 
 **Entities.** The platforms take only their own keys:
 
@@ -225,7 +287,7 @@ show_usage: false    # optional, true shows CPU and memory under each app
 
 The options can also be set in the card's visual editor. CPU is in % of the whole host.
 
-The card shows each app with **Show in app launcher** turned on (in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps and for background apps (store apps without a web UI, such as an MQTT broker; the panel marks them **Background**). Tap an app to open its web UI; an app without a web port opens its details.
+The card shows each app with **Show in app launcher** turned on (in **Settings…** in the app menu of the panel). The option is on by default for apps installed from a store, and off for other apps and for background apps (store apps without a web UI, such as an MQTT broker; the panel marks them **Background**). Tap an app to open its web UI; an app without a web port opens its details.
 
 ## Actions
 
@@ -236,13 +298,16 @@ The card shows each app with **Show in app launcher** turned on (in the app menu
 | `docker_apps.update_services` | Update single services, also untracked ones |
 | `docker_apps.set_environment` | Change environment variables of one service (kept in `compose.override.yaml`) |
 | `docker_apps.set_volumes` | Set the folders and volumes of one service; the app's own ones must stay |
-| `docker_apps.set_services` | Turn optional services on or off (`services: {db: false}`) |
+| `docker_apps.set_services` | Turn optional services on or off (`services: {db: false}`), with `values` for the variables of services turned on |
+| `docker_apps.set_variant` | Run another image variant of an app |
+| `docker_apps.run_job` | Run a job now and wait for it (response); `timeout` in seconds overrides the app's |
+| `docker_apps.schedule_job` | Make the automation that runs a job on its schedule |
 | `docker_apps.skip_update` | Hide the update of untracked services until a newer version comes (skip a whole app with its update entity) |
 | `docker_apps.recreate` | Bring an app up again from its compose files (optionally pull first) |
 | `docker_apps.container_start` / `_stop` / `_restart` | Control one container |
 | `docker_apps.prune` | One or more kinds in one call, one after another, volumes first: volumes of containers removed in the same call stay. When a later kind fails, the response has `error` (without a response the action fails). Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
 | `docker_apps.check_updates` | Check for updates now (optionally refresh the repositories) |
-| `docker_apps.install` / `docker_apps.uninstall` | Install a store app, or remove an app |
+| `docker_apps.install` / `docker_apps.uninstall` | Install a store app (with `variant`, the jobs to `schedules`, and `ignore_requirements` to install without what is missing), or remove an app and the automations of its jobs |
 
 Read logs in a script:
 
@@ -256,7 +321,7 @@ response_variable: result
 
 ## Events
 
-Container events are fired as `docker_apps_event` (`app`, `container`, `service`, `action`, `type`), for example `action: unhealthy`, `die`, `oom` or `start`:
+Container events are fired as `docker_apps_event` (`app`, `container`, `service`, `action`, `type`), for example `action: unhealthy`, `die`, `oom` or `start`. A failed [job](#jobs) fires one with `type: job`, `action: failed`, `error` and `exit_code`:
 
 ```yaml
 triggers:

@@ -18,18 +18,34 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .apps import steady
 from .coordinator import DockerAppsConfigEntry
 from .entity import AppEntity, HostEntity, app_web, async_add_app_entities
 
 PARALLEL_UPDATES = 0
 
-APP_STATES = ["running", "partial", "starting", "unhealthy", "stopped", "updating"]
+APP_STATES = [
+    "running",
+    "partial",
+    "starting",
+    "unhealthy",
+    "stopped",
+    "updating",
+    "scheduled",
+]
 
 
-def app_status(containers, busy: str | None) -> str:
+def app_status(containers, busy: str | None, jobs=()) -> str:
+    """The state of an app's containers; its jobs run now and then, so they
+    don't count. An app of jobs only is scheduled while none runs."""
     if busy:
         return "updating"
 
+    own = steady(containers, jobs)
+    if containers and not own:
+        return "running" if any(c.running for c in containers) else "scheduled"
+
+    containers = own
     running = [c for c in containers if c.running]
     if not running:
         return "stopped"
@@ -90,11 +106,12 @@ class AppStatusSensor(AppEntity, SensorEntity):
         return app_status(
             self.docker_data.app_containers(self.app_key),
             self.runtime.manager.busy_label(self.app_key),
+            self.runtime.manager.jobs_of(self.app_key),
         )
 
     @property
     def entity_picture(self) -> str | None:
-        return (self.runtime.manager.get(self.app_key).store or {}).get("icon")
+        return self.runtime.manager.display_icon(self.app_key)
 
     @property
     def extra_state_attributes(self) -> dict:

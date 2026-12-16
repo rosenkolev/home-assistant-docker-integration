@@ -17,7 +17,7 @@ Manage your Docker apps from Home Assistant, like the Apps page of Home Assistan
 * **Logs on demand:** live logs per container, only while you look at them.
 * **Updates:** in **Settings > Updates** or the panel, with the app's release notes. A multi-container app (Immich, ...) is updated as **one package**: its compose files and `.env` are backed up, new images are pulled, and only changed containers are recreated. If they aren't healthy within 5 minutes, the backup is restored. Your `compose.override.yaml` and settings stay. Databases are not updated by surprise.
 * **App store:** install apps from **CasaOS**, **Runtipi** and **Docker Apps** repositories, in your language when the store has it. Secrets are generated for you, and a free web port is picked when the default one is taken.
-* **Optional services and dependencies:** turn an app's optional services on or off; apps start the apps they need first.
+* **Optional services and requirements:** turn an app's optional services on or off; apps start the apps they need first.
 * **App entities:** apps can declare sensors, switches, buttons and numbers from their own API, and get Home Assistant's MQTT broker on install. Their MQTT devices show as connected via the app's device.
 * **App settings:** see and change an app's environment variables and passwords, and add folders or Docker volumes (for example your media or the Home Assistant config) from the panel. Changes survive updates.
 * **Clean-up:** prune unused containers, images, volumes, networks and build cache, several at once.
@@ -60,7 +60,7 @@ Manual: copy `custom_components/docker_apps` into your `config/custom_components
 ## Getting started
 
 1. Open **Apps** in the sidebar. Your existing compose projects show up as **unmanaged**: monitored, but never changed.
-1. Turn **Managed** on for an app to get its updates in **Settings > Updates**.
+1. Turn **Check for updates** on in the **Settings…** of an app to get its updates in **Settings > Updates**.
 1. Add an app store: **Settings > Devices & services > Docker Apps > Add app store**, then install apps from the **App store** tab.
 1. Add the **Docker Apps** card to a dashboard to open your apps with one tap:
 

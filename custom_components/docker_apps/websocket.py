@@ -14,15 +14,17 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from ._compose import ComposeError
-from ._definition import AppDefinition, parse_definition
+from ._definition import AppDefinition, JobDefinition, parse_definition
 from ._docker_client import DockerError
 from ._models import LABEL_PROJECT, split_image
 from ._store import StoreApp, service_notes
+from ._variants import choose_variant
 from ._yaml import safe_load
 from .apps import AppError, mqtt_values
 from .catalog import CatalogError
 from .const import DOMAIN
 from .entity import app_identifier, app_web, connected_devices, device_tree
+from .schedules import automation_id
 from .services import MAX_TAIL, get_container, get_runtime
 
 
@@ -33,9 +35,11 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_store,
         ws_store_app,
         ws_store_ports,
+        ws_requirements,
         ws_app_about,
         ws_app_action,
         ws_app_services,
+        ws_app_variants,
         ws_app_environment,
         ws_app_volumes,
         ws_resources,
@@ -102,16 +106,12 @@ def ws_state(
             app_identifier(entry.entry_id, app.key), entry.entry_id
         )
         tracking = manager.service_images(app.key, data)
+        definition = manager.definitions.get(app.key, AppDefinition())
         # the devices to list the app's entities of: its own when it declares
         # entities (x-docker-apps), with the ones connected via it (MQTT); none
         # for an app with only the entities every app has
         tree = device_tree(children, device.id) if device else []
-        entity_devices = (
-            tree
-            if len(tree) > 1
-            or manager.definitions.get(app.key, AppDefinition()).entities
-            else []
-        )
+        entity_devices = tree if len(tree) > 1 or definition.entities else []
         service_updates = {s.service: s for s in update.services} if update else {}
         containers = []
         for c in data.app_containers(app.key):
@@ -148,7 +148,9 @@ def ws_state(
             {
                 "key": app.key,
                 "name": manager.display_name(app),
-                "icon": (settings.store or {}).get("icon"),
+                "icon": manager.display_icon(app.key),
+                # an app you wrote that says what it is (x-docker-apps title)
+                "described": bool(manager.own_info(app.key)),
                 "compose": app.is_compose,
                 "editable": manager.can_edit(app),
                 "configurable": manager.can_edit(app)
@@ -227,6 +229,10 @@ def ws_state(
                 ),
                 "history": manager.history_versions(app.key),
                 "containers": containers,
+                # running apps that an update stops meanwhile
+                "dependents": manager.dependents(app.key, data),
+                "variants": [v.name for v in definition.variants],
+                "jobs": job_states(hass, runtime, app, definition),
             }
         )
 
@@ -329,6 +335,10 @@ async def ws_store_app(
     # the texts in the user's language, where the store has it; the folder name
     # comes from the English name (Latin letters)
     detail["name_en"] = app.name
+    # the store it comes from, as in About
+    repository = runtime.catalog.repositories.get(app.repo_id)
+    detail["repository"] = runtime.catalog.name(app.repo_id, msg.get("language"))
+    detail["repository_url"] = repository_page(repository.url) if repository else None
     detail.update(app.localized(msg.get("language")))
     # parsing YAML takes a while: not in the loop
     detail["services"], definition = await hass.async_add_executor_job(
@@ -339,6 +349,15 @@ async def ws_store_app(
     )
     detail.update(definition_info(hass, runtime, definition))
     detail["ports"] = await runtime.manager.async_check_ports(app, runtime.docker.data)
+    if definition.variants:
+        try:
+            hardware = await runtime.manager.async_hardware()
+        except (AppError, DockerError):
+            hardware = set()
+
+        chosen = choose_variant(definition.variants, hardware)
+        detail["variant"] = chosen.name if chosen else None
+
     connection.send_result(msg["id"], detail)
 
 
@@ -402,6 +421,8 @@ async def ws_app_about(
         services = []  # files that can't be read: the rest is still worth showing
 
     definition = runtime.manager.definitions.get(app.key) or AppDefinition()
+    # an app you wrote: what its x-docker-apps says about it
+    own = {} if store else runtime.manager.own_info(app.key, language)
     ports = sorted(
         {
             int(host)
@@ -413,17 +434,21 @@ async def ws_app_about(
     connection.send_result(
         msg["id"],
         {
-            **definition_info(hass, runtime, definition),
+            **definition_info(hass, runtime, definition, app.key),
             "services": services,
             "ports": ports,
             "access": store.get("access") or [],
-            "listed": listed is not None,
-            "tagline": listed.text("tagline", language) if listed else "",
-            "description": listed.text("description", language) if listed else "",
+            "listed": listed is not None or bool(own),
+            "tagline": listed.text("tagline", language)
+            if listed
+            else own.get("tagline", ""),
+            "description": listed.text("description", language)
+            if listed
+            else own.get("description", ""),
             "tips": listed.text("tips", language) if listed else "",
-            "categories": listed.categories if listed else [],
+            "categories": listed.categories if listed else own.get("categories", []),
             "author": listed.author if listed else "",
-            "website": listed.website if listed else None,
+            "website": listed.website if listed else own.get("website"),
             "project": listed.source if listed else None,
             "repository": repository_name(runtime, store, language),
             "repository_removed": repository_removed(runtime, store),
@@ -432,20 +457,105 @@ async def ws_app_about(
     )
 
 
-def definition_info(hass: HomeAssistant, runtime, definition: AppDefinition) -> dict:
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/requirements",
+        vol.Exclusive("app", "which"): str,
+        vol.Exclusive("app_id", "which"): str,
+        vol.Optional("name"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_requirements(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """What an installed app (`app`) or a store app (`app_id`, to install as `name`)
+    requires, and whether it is there: ports and devices are looked at now."""
+    _, runtime = get_runtime(hass)
+    manager = runtime.manager
+    app_key = msg.get("app")
+    if app_key:
+        definition = manager.definitions.get(app_key) or AppDefinition()
+    else:
+        try:
+            store_app = runtime.catalog.get(msg.get("app_id", ""))
+        except CatalogError as err:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+            return
+
+    try:
+        if not app_key:
+            definition = await manager.async_definition_to_install(
+                store_app, msg.get("name") or store_app.name
+            )
+
+        states = await manager.async_requirement_states(
+            definition, runtime.docker.data, app_key
+        )
+    except (AppError, ComposeError, DockerError, OSError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
+        return
+
+    connection.send_result(msg["id"], states)
+
+
+def job_info(service: str, job: JobDefinition) -> dict:
+    return {
+        "service": service,
+        "schedule": asdict(job.schedule) if job.schedule else None,
+    }
+
+
+def job_states(hass: HomeAssistant, runtime, app, definition: AppDefinition) -> list:
+    """Each job of an app: its schedule as the app sets it, its automation (made
+    by the user's choice; its traces are the runs), and its last run as Docker
+    knows it (the job's container)."""
+    manager = runtime.manager
+    containers = {c.service: c for c in runtime.docker.data.app_containers(app.key)}
+    result = []
+    for service, job in definition.jobs.items():
+        entity_id = runtime.schedules.entity_id(app.key, service)
+        state = hass.states.get(entity_id) if entity_id else None
+        last = containers.get(service)
+        result.append(
+            {
+                **job_info(service, job),
+                "running": (app.key, service) in manager.running_jobs
+                or bool(last and last.running),
+                "automation": entity_id,
+                "automation_id": automation_id(app.key, service),
+                "automation_on": state.state == "on" if state else None,
+                "last": {
+                    "exit_code": last.exit_code,
+                    "started": last.started_at.isoformat() if last.started_at else None,
+                    "finished": last.finished_at.isoformat()
+                    if last.finished_at
+                    else None,
+                    "reason": last.error or last.last_log,
+                }
+                if last and last.finished_at and not last.running
+                else None,
+            }
+        )
+
+    return result
+
+
+def definition_info(
+    hass: HomeAssistant,
+    runtime,
+    definition: AppDefinition,
+    app_key: str | None = None,
+) -> dict:
     """What an app's x-docker-apps says it needs and adds: the same in the install
     and the about dialog."""
     data = runtime.docker.data
     return {
-        "requires": [
-            {
-                "app": r.app,
-                "required": r.required,
-                "installed": runtime.manager.find_app(r.app, data) is not None,
-            }
-            for r in definition.requires
-            if r.app
-        ],
+        # ports and devices are looked at by ws_requirements: it takes a while
+        "requires": runtime.manager.requirement_states(definition, data, app_key),
+        "jobs": [job_info(name, job) for name, job in definition.jobs.items()],
+        "variants": [v.info() for v in definition.variants],
         "entities": [
             {"key": e.key, "name": e.name, "platform": e.platform}
             for e in definition.entities.values()
@@ -520,11 +630,42 @@ async def ws_app_services(
 
     try:
         services = await runtime.manager.async_services(app, msg.get("language"))
+        variables = await runtime.manager.async_service_variables(app)
     except (AppError, ComposeError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
 
+    # the variables a store app asks for when one of its services is turned on
+    for service in services:
+        service["variables"] = [
+            v for v in variables if service["name"] in (v["services"] or [])
+        ]
+
     connection.send_result(msg["id"], services)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/variants", vol.Required("app"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_app_variants(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """The image variants of an app, the one in use and the one for this host."""
+    _, runtime = get_runtime(hass)
+    app = runtime.docker.data.apps.get(msg["app"])
+    if app is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
+        return
+
+    try:
+        variants = await runtime.manager.async_variants(app)
+    except (AppError, ComposeError, DockerError, OSError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
+        return
+
+    connection.send_result(msg["id"], variants)
 
 
 @websocket_api.websocket_command(
@@ -548,6 +689,12 @@ async def ws_app_environment(
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
 
+    # what the store calls its variables: the same names as in the install dialog
+    listed = installed_from(runtime, runtime.manager.get(app.key).store)
+    environment["labels"] = {
+        v.key: {"label": v.label, "secret": v.type in ("password", "random")}
+        for v in (listed.variables if listed else [])
+    }
     connection.send_result(msg["id"], environment)
 
 

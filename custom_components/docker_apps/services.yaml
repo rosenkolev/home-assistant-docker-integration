@@ -147,6 +147,46 @@ set_services:
       required: true
       selector:
         object:
+    values:
+      selector:
+        object:
+set_variant:
+  fields:
+    app:
+      required: true
+      selector:
+        text:
+    variant:
+      required: true
+      selector:
+        text:
+run_job:
+  fields:
+    app:
+      required: true
+      selector:
+        text:
+    service:
+      required: true
+      selector:
+        text:
+    timeout:
+      selector:
+        number:
+          min: 0
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+schedule_job:
+  fields:
+    app:
+      required: true
+      selector:
+        text:
+    service:
+      required: true
+      selector:
+        text:
 prune:
   fields:
     kind:
@@ -194,6 +234,16 @@ install:
     services:
       selector:
         object:
+    variant:
+      selector:
+        text:
+    schedules:
+      selector:
+        text:
+          multiple: true
+    ignore_requirements:
+      selector:
+        boolean:
 uninstall:
   fields:
     app:

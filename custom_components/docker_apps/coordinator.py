@@ -23,6 +23,7 @@ from .const import _LOGGER, DOMAIN, EVENT_DOCKER
 
 if TYPE_CHECKING:
     from .app_entities import AppEntities
+    from .schedules import Schedules
 
 RECONCILE_INTERVAL = timedelta(seconds=60)
 STATS_INTERVAL = timedelta(seconds=30)
@@ -60,6 +61,8 @@ class DockerAppsRuntime:
     app_removed: list[Callable[[str], None]] = field(default_factory=list)
     # entities the apps declare (x-docker-apps)
     app_entities: AppEntities | None = None
+    # the automations that run jobs on their schedule
+    schedules: Schedules | None = None
     # clean-ups running or waiting: Docker blocks image and volume lists meanwhile
     pruning: int = 0
     # the last images, volumes and networks shown, for while a clean-up runs

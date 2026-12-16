@@ -32,6 +32,7 @@ from ._i18n import other_languages as _other_languages
 from ._i18n import pick_translation
 from ._i18n import text as _text
 from ._models import split_image
+from ._variants import apply_variant
 from ._versions import parse_tag
 from ._yaml import safe_load
 
@@ -58,6 +59,12 @@ class StoreVariable:
     default: str | None = None
     required: bool = False
     min: int | None = None
+    # the optional services it is for: asked only when one of them is on
+    services: list[str] | None = None
+
+    def asked(self, on: set[str]) -> bool:
+        """Whether the install asks for it, with these services on."""
+        return self.services is None or bool(set(self.services) & on)
 
 
 _RELEASE = re.compile(r"v?(\d+(?:\.\d+)*)")
@@ -849,6 +856,13 @@ def fill_info(app: StoreApp, data: dict) -> StoreApp:
     return app
 
 
+def _variable_services(value) -> list[str] | None:
+    """`service: worker` or `service: [worker, gpu]`; None: the whole app's."""
+    items = value if isinstance(value, list) else [value]
+    names = [str(item) for item in items if isinstance(item, (str, int))]
+    return names or None
+
+
 def _variables(value) -> list[StoreVariable]:
     return [
         StoreVariable(
@@ -858,6 +872,7 @@ def _variables(value) -> list[StoreVariable]:
             default=_text(item.get("default")) or None,
             required=bool(item.get("required")),
             min=_int(item.get("min")),
+            services=_variable_services(item.get("service")),
         )
         for item in (value if isinstance(value, list) else [])
         if isinstance(item, dict)
@@ -1157,18 +1172,23 @@ def render_app(
     defaults: dict[str, str],
     rename_containers: bool = True,
     own_data_folder: bool = True,
+    variant: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Return (compose text, env values) for an install or package update.
 
     `rename_containers` is off for package updates of apps installed before fixed
     container names were renamed, so their containers keep their names;
     `own_data_folder` likewise for CasaOS apps installed before their named data
-    folder was their own (see render_casaos).
+    folder was their own (see render_casaos). `variant` gives the services the
+    images of that variant (x-docker-apps.variants).
     """
     data, store_env = PARSERS[app.kind].render(
         app, project, data_dir, data_root, values, own_data_folder
     )
     env = {**defaults, **store_env}
+    if variant:
+        apply_variant(data, parse_definition(data).variants, variant)
+
     if rename_containers and project not in (app.app_id, safe_id(app.name)):
         _rename_containers(data, app.app_id, project)
 

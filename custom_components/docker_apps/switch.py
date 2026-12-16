@@ -9,6 +9,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .apps import steady
 from .coordinator import DockerAppsConfigEntry
 from .entity import AppEntity, async_add_app_entities
 
@@ -39,7 +40,10 @@ class AppPowerSwitch(AppEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool:
-        return any(c.running for c in self.docker_data.app_containers(self.app_key))
+        """Its services run; a job that runs now and then doesn't turn it on."""
+        containers = self.docker_data.app_containers(self.app_key)
+        jobs = self.runtime.manager.jobs_of(self.app_key)
+        return any(c.running for c in steady(containers, jobs))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._async_app_action("start")
