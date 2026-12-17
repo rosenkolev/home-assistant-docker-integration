@@ -22,9 +22,9 @@ from homeassistant.helpers.service import async_register_admin_service
 from ._compose import ComposeError
 from ._docker_client import DockerError
 from ._models import AppInfo, ContainerInfo
-from .apps import AppError, UpdateKeptError, notify_update_kept
+from .apps import AppError, JobError, UpdateKeptError, notify_update_kept
 from .catalog import CatalogError
-from .const import _LOGGER, DOMAIN
+from .const import _LOGGER, DOMAIN, EVENT_DOCKER
 from .coordinator import DockerAppsConfigEntry, DockerAppsRuntime
 from .entity import async_remove_stale_devices
 
@@ -98,6 +98,18 @@ async def _call(coro):
         raise HomeAssistantError(str(err)) from err
 
 
+async def _call_update(hass: HomeAssistant, app: AppInfo, coro):
+    """As _call, for work that can leave a half done update behind: the user is
+    told that it was kept."""
+    try:
+        return await coro
+    except UpdateKeptError as err:
+        notify_update_kept(hass, app.key, err)
+        raise HomeAssistantError(str(err)) from err
+    except (AppError, ComposeError, DockerError) as err:
+        raise HomeAssistantError(str(err)) from err
+
+
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
     prune_lock = asyncio.Lock()
@@ -160,16 +172,13 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def update_services(call: ServiceCall) -> ServiceResponse:
         runtime = writable_runtime()
         app = get_app(runtime, call.data[ATTR_APP])
-        try:
-            changes = await runtime.manager.async_update_services(
+        changes = await _call_update(
+            hass,
+            app,
+            runtime.manager.async_update_services(
                 app, call.data["services"], call.data.get("tag"), runtime.docker.data
-            )
-        except UpdateKeptError as err:
-            notify_update_kept(hass, app.key, err)
-            raise HomeAssistantError(str(err)) from err
-        except (AppError, DockerError) as err:
-            raise HomeAssistantError(str(err)) from err
-
+            ),
+        )
         await runtime.docker.async_refresh()
         await runtime.updates.async_check_now()
         return {"updated": changes}
@@ -301,10 +310,67 @@ def async_register_services(hass: HomeAssistant) -> None:
         app = get_app(runtime, call.data[ATTR_APP])
         await _call(
             runtime.manager.async_set_services(
-                app, call.data["services"], runtime.docker.data
+                app,
+                call.data["services"],
+                runtime.docker.data,
+                call.data.get("values"),
             )
         )
         await runtime.docker.async_refresh()
+
+    async def set_variant(call: ServiceCall) -> None:
+        runtime = writable_runtime()
+        app = get_app(runtime, call.data[ATTR_APP])
+        await _call_update(
+            hass,
+            app,
+            runtime.manager.async_set_variant(
+                app, call.data["variant"], runtime.docker.data
+            ),
+        )
+        await runtime.docker.async_refresh()
+        await runtime.updates.async_check_now()
+
+    async def run_job(call: ServiceCall) -> ServiceResponse:
+        runtime = writable_runtime()
+        app = get_app(runtime, call.data[ATTR_APP])
+        service = call.data["service"]
+        try:
+            result = await runtime.manager.async_run_job(
+                app.key,
+                service,
+                runtime.docker.data,
+                call.data.get("timeout") or None,
+            )
+        except (AppError, ComposeError, DockerError) as err:
+            # for automations on any job: the job's own fails with the error
+            hass.bus.async_fire(
+                EVENT_DOCKER,
+                {
+                    "app": app.key,
+                    "service": service,
+                    "type": "job",
+                    "action": "failed",
+                    "error": str(err),
+                    "exit_code": (
+                        err.result.get("exit_code")
+                        if isinstance(err, JobError)
+                        else None
+                    ),
+                },
+            )
+            raise HomeAssistantError(str(err)) from err
+        finally:
+            await runtime.docker.async_refresh()
+
+        return result
+
+    async def schedule_job(call: ServiceCall) -> None:
+        runtime = writable_runtime()
+        app = get_app(runtime, call.data[ATTR_APP])
+        await runtime.schedules.async_create(
+            app.key, call.data["service"], runtime.docker.data
+        )
 
     async def check_updates(call: ServiceCall) -> None:
         _, runtime = get_runtime(hass)
@@ -333,6 +399,9 @@ def async_register_services(hass: HomeAssistant) -> None:
                     allow_host_access=call.data["allow_host_access"],
                     allowed_access=call.data.get("allowed_access"),
                     services=call.data.get("services"),
+                    variant=call.data.get("variant"),
+                    schedules=call.data.get("schedules"),
+                    ignore_requirements=call.data["ignore_requirements"],
                 )
             )
         except HomeAssistantError as err:
@@ -347,6 +416,9 @@ def async_register_services(hass: HomeAssistant) -> None:
 
         persistent_notification.async_dismiss(hass, notification_id)
         await runtime.docker.async_refresh()
+        # the definitions of the new app, then the schedules the user wants
+        await runtime.manager.async_refresh_definitions(runtime.docker.data)
+        await runtime.schedules.async_sync(runtime.docker.data)
         await runtime.updates.async_check_now()
         refresh_disk(runtime)
         return {"app": key}
@@ -354,11 +426,13 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def uninstall(call: ServiceCall) -> None:
         entry, runtime = writable()
         app = get_app(runtime, call.data[ATTR_APP])
+        jobs = list(runtime.manager.jobs_of(app.key))
         await _call(
             runtime.manager.async_uninstall(
                 app, runtime.docker.data, call.data["remove_data"]
             )
         )
+        await runtime.schedules.async_remove(app.key, jobs)
         await runtime.docker.async_refresh()
         async_remove_stale_devices(hass, entry)
         refresh_disk(runtime)
@@ -458,6 +532,29 @@ def async_register_services(hass: HomeAssistant) -> None:
             {
                 vol.Required(ATTR_APP): cv.string,
                 vol.Required("services"): {cv.string: cv.boolean},
+                vol.Optional("values"): {cv.string: cv.string},
+            },
+        ),
+        "set_variant": (
+            set_variant,
+            {
+                vol.Required(ATTR_APP): cv.string,
+                vol.Required("variant"): cv.string,
+            },
+        ),
+        "run_job": (
+            run_job,
+            {
+                vol.Required(ATTR_APP): cv.string,
+                vol.Required("service"): cv.string,
+                vol.Optional("timeout"): vol.All(vol.Coerce(int), vol.Range(0, 86400)),
+            },
+        ),
+        "schedule_job": (
+            schedule_job,
+            {
+                vol.Required(ATTR_APP): cv.string,
+                vol.Required("service"): cv.string,
             },
         ),
         "prune": (
@@ -482,6 +579,9 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("allow_host_access", default=False): cv.boolean,
                 vol.Optional("allowed_access"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("services"): {cv.string: cv.boolean},
+                vol.Optional("variant"): cv.string,
+                vol.Optional("schedules"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("ignore_requirements", default=False): cv.boolean,
             },
         ),
         "uninstall": (
@@ -492,7 +592,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             },
         ),
     }
-    with_response = {"update_services", "prune", "install"}
+    with_response = {"update_services", "prune", "install", "run_job"}
     for name, (handler, schema) in admin_services.items():
         async_register_admin_service(
             hass,

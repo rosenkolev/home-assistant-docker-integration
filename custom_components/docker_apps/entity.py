@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlparse
 
 from homeassistant.core import HomeAssistant, callback
@@ -92,22 +93,33 @@ def app_web_url(
 def app_device_info(
     hass: HomeAssistant, entry: DockerAppsConfigEntry, app: AppInfo
 ) -> DeviceInfo:
-    runtime = entry.runtime_data
-    info = DeviceInfo(
-        identifiers={app_identifier(entry.entry_id, app.key)},
-        name=runtime.manager.display_name(app),
-        manufacturer="Docker Apps",
-        model="Compose app" if app.is_compose else "Container",
-        sw_version=runtime.manager.display_version(app, runtime.docker.data),
-        configuration_url=app_web_url(hass, entry, app),
-    )
+    # built in one go and never read: it is a dict in older Home Assistant and a
+    # dataclass in newer
+    info: dict[str, Any] = {
+        "identifiers": {app_identifier(entry.entry_id, app.key)},
+        "manufacturer": "Docker Apps",
+        "model": "Compose app" if app.is_compose else "Container",
+        **_changing_device_info(hass, entry, app),
+    }
     host = dr.async_get(hass).async_get_device_by_identifier(
         host_identifier(entry.entry_id), entry.entry_id
     )
     if host is not None:
         info["via_device_id"] = host.id
 
-    return info
+    return DeviceInfo(**info)
+
+
+def _changing_device_info(
+    hass: HomeAssistant, entry: DockerAppsConfigEntry, app: AppInfo
+) -> dict[str, str | None]:
+    """What can change on the device of an app."""
+    runtime = entry.runtime_data
+    return {
+        "name": runtime.manager.display_name(app),
+        "sw_version": runtime.manager.display_version(app, runtime.docker.data),
+        "configuration_url": app_web_url(hass, entry, app),
+    }
 
 
 @callback
@@ -147,11 +159,10 @@ def async_update_app_devices(hass: HomeAssistant, entry: DockerAppsConfigEntry) 
         if device is None:
             continue
 
-        info = app_device_info(hass, entry, app)
         changes = {
-            key: info.get(key)
-            for key in ("name", "sw_version", "configuration_url")
-            if getattr(device, key) != info.get(key)
+            key: value
+            for key, value in _changing_device_info(hass, entry, app).items()
+            if getattr(device, key) != value
         }
         if changes:
             registry.async_update_device(device.id, **changes)

@@ -1,0 +1,72 @@
+blueprint:
+  name: Docker Apps job
+  description: >-
+    Runs a job of a Docker Apps app on its schedule. Docker Apps made this
+    automation for the job: change its schedule, the conditions, the time limit
+    and what to do when it fails. The app and the job are set by Docker Apps;
+    leave them as they are. The traces of this automation are the job's runs.
+  domain: automation
+  author: Docker Apps
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    app:
+      name: App
+      description: Set by Docker Apps.
+      selector:
+        text: {}
+    service:
+      name: Job
+      description: Set by Docker Apps.
+      selector:
+        text: {}
+    schedule:
+      name: Schedule
+      description: When the job runs.
+      selector:
+        trigger: {}
+    conditions:
+      name: Only when
+      description: The job runs only when these are true, such as on some weekdays.
+      default: []
+      selector:
+        condition: {}
+    timeout:
+      name: Time limit
+      description: >-
+        Seconds the job may run before it is stopped and counts as failed. 0 is
+        the limit the app sets.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+    on_failure:
+      name: When it fails
+      description: Actions to run when the job fails, such as a notification.
+      default: []
+      selector:
+        action: {}
+
+mode: single
+max_exceeded: silent
+
+triggers: !input schedule
+conditions: !input conditions
+actions:
+  - action: docker_apps.run_job
+    continue_on_error: true
+    response_variable: run
+    data:
+      app: !input app
+      service: !input service
+      timeout: !input timeout
+  - if:
+      - condition: template
+        value_template: "{{ run is not defined or not run.ok }}"
+    then:
+      - sequence: !input on_failure
+      - stop: The job failed
+        error: true

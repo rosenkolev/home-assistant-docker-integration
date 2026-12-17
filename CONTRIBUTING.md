@@ -9,7 +9,7 @@ The code is located at `custom_components/docker_apps`
 custom_components/docker_apps
   |- brand/              #-> integration icon
   |- translations/       #-> UI strings
-  |- www/                #-> Apps panel and app launcher card (plain web components, no build step)
+  |- www/                #-> Apps panel and app launcher card (Lit and web components, no build step)
   |- __init__.py         #-> setup, panel, repairs
   |- _docker_client.py   #-> async Docker Engine API client (aiohttp, unix socket or TCP)
   |- _compose.py         #-> compose engine in Python (load, interpolate, up, down, pull)
@@ -67,4 +67,23 @@ Tests in `tests/unit` are plain pytest and run on every OS. They use `tests/fake
 
 Write tests that don't depend on the OS: use POSIX-style host paths in strings and `tmp_path` for real files.
 
-Before a release, run the manual scenarios of the [regression test plan](docs/TEST-PLAN.md) in the sandbox (`scripts/sandbox.sh`).
+### Panel tests
+
+The tests above check only the Python code. `tests/panel` checks the panel in a browser: it clicks through it with made-up data, and needs no Home Assistant, NAS or packages, only Node. It is not run on GitHub: run it after a change to the panel.
+
+```shell
+node tests/panel/serve.mjs
+```
+
+Then open <http://localhost:18999> and keep the tab in front (browsers slow hidden tabs down). The title says how many passed; `http://localhost:18999/?only=install` runs the tests with this in their name.
+
+| File | What it is |
+| - | - |
+| `panel.test.mjs` | The tests: add new ones here |
+| `fake-home-assistant.mjs` | The made-up data, and the answers of Home Assistant |
+| `runner.mjs` | Opens the panel for a test, and clicks and types as a user |
+| `serve.mjs` | Starts it all |
+
+### Before a release
+
+Run the manual scenarios of the [regression test plan](docs/TEST-PLAN.md) in the sandbox (`scripts/sandbox.sh`).

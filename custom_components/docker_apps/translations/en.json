@@ -115,7 +115,8 @@
           "starting": "Starting",
           "unhealthy": "Unhealthy",
           "stopped": "Stopped",
-          "updating": "Updating"
+          "updating": "Updating",
+          "scheduled": "Scheduled"
         }
       },
       "cpu": {
@@ -142,6 +143,9 @@
     "button": {
       "restart": {
         "name": "Restart"
+      },
+      "run_job": {
+        "name": "Run {job}"
       }
     },
     "update": {
@@ -364,6 +368,10 @@
         "services": {
           "name": "Services",
           "description": "Service names with true (on) or false (off), for example db: false."
+        },
+        "values": {
+          "name": "Values",
+          "description": "Values of the variables of services turned on, for apps from an app store."
         }
       }
     },
@@ -407,6 +415,10 @@
           "name": "Use existing data",
           "description": "Use a data folder that already has files, for data moved from another server or CasaOS. Without it, such a folder is refused."
         },
+        "ignore_requirements": {
+          "name": "Install without requirements",
+          "description": "Install the app also when an app, a port or a device it requires is missing. It then starts without what is missing. Without it, such an app is refused."
+        },
         "allow_host_access": {
           "name": "Allow host access",
           "description": "Install an app that asks for access to the host: Docker, host folders, devices, host network or privileged mode. Without it, such an app is refused with the list of what it asks for."
@@ -418,6 +430,14 @@
         "services": {
           "name": "Optional services",
           "description": "Optional services to turn on (true) or off (false). Others get the app's default."
+        },
+        "variant": {
+          "name": "Variant",
+          "description": "Image variant. Default: the one for this host."
+        },
+        "schedules": {
+          "name": "Schedules",
+          "description": "Jobs to run on their schedule. Others run only on demand."
         }
       }
     },
@@ -432,6 +452,52 @@
         "remove_data": {
           "name": "Remove data",
           "description": "Also delete the app and data folders (store apps only)."
+        }
+      }
+    },
+    "set_variant": {
+      "name": "Set the image variant",
+      "description": "Run another build of an app's image, such as the one for a Rockchip chip or an NVIDIA GPU. Updates keep it.",
+      "fields": {
+        "app": {
+          "name": "App",
+          "description": "App (compose project) name."
+        },
+        "variant": {
+          "name": "Variant",
+          "description": "Name of one of the app's variants (x-docker-apps.variants)."
+        }
+      }
+    },
+    "run_job": {
+      "name": "Run a job",
+      "description": "Run a job of an app now and wait until it is done. Fails when the job fails or runs too long.",
+      "fields": {
+        "app": {
+          "name": "App",
+          "description": "App (compose project) name."
+        },
+        "service": {
+          "name": "Job",
+          "description": "Service name of the job."
+        },
+        "timeout": {
+          "name": "Time limit",
+          "description": "Seconds the job may run before it is stopped. 0 or empty: the app's own limit."
+        }
+      }
+    },
+    "schedule_job": {
+      "name": "Schedule a job",
+      "description": "Make the automation that runs a job on its schedule, such as after it was deleted.",
+      "fields": {
+        "app": {
+          "name": "App",
+          "description": "App (compose project) name."
+        },
+        "service": {
+          "name": "Job",
+          "description": "Service name of the job."
         }
       }
     }

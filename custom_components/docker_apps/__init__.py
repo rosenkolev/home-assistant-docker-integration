@@ -9,6 +9,11 @@ from pathlib import Path
 from homeassistant.components.frontend import add_extra_js_url, async_remove_panel
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+)
 from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -17,6 +22,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntryType
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
 
 from ._docker_client import DockerClient, DockerError
@@ -61,8 +68,12 @@ from .entity import (
     async_update_app_devices,
     host_identifier,
 )
+from .schedules import Schedules
 from .services import async_register_services
 from .websocket import async_register_websocket
+
+# seconds after the MQTT broker settings changed before the apps get them
+MQTT_SYNC_DELAY = 10
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -73,7 +84,7 @@ PLATFORMS = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_VERSION = "80"
+PANEL_VERSION = "98"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -160,11 +171,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         options=dict(entry.options),
     )
     runtime.app_entities = AppEntities(hass, entry)
+    runtime.schedules = Schedules(hass, manager)
     entry.runtime_data = runtime
 
     await docker.async_config_entry_first_refresh()
     await runtime.stats.async_refresh()
     await manager.async_refresh_definitions(docker.data)
+    await runtime.schedules.async_setup()
 
     host = docker.data.host
     dr.async_get(hass).async_get_or_create(
@@ -217,6 +230,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         if await manager.async_refresh_definitions(docker.data):
             runtime.app_entities.async_sync()
             async_link_mqtt_devices(hass, entry)
+            if not runtime.read_only:
+                await runtime.schedules.async_sync(docker.data)
 
     entry.async_on_unload(
         docker.async_add_listener(
@@ -225,6 +240,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
             )
         )
     )
+    if not runtime.read_only:
+        entry.async_create_background_task(
+            hass, runtime.schedules.async_sync(docker.data), f"{DOMAIN} schedules"
+        )
+
+    _watch_early_starters(hass, entry)
+    _watch_mqtt(hass, entry)
 
     _check_issues(hass, manager)
 
@@ -238,6 +260,65 @@ async def async_setup_entry(hass: HomeAssistant, entry: DockerAppsConfigEntry) -
         require_admin=True,
     )
     return True
+
+
+def _watch_early_starters(hass: HomeAssistant, entry: DockerAppsConfigEntry) -> None:
+    """After each look at Docker (an event, or every minute): restart the apps
+    that started before what they require was ready (a reboot). One check at a
+    time; read-only mode changes nothing."""
+    runtime = entry.runtime_data
+    if runtime.read_only:
+        return
+
+    running = False
+
+    async def check() -> None:
+        nonlocal running
+        try:
+            if await runtime.manager.async_restart_early_starters(runtime.docker.data):
+                await runtime.docker.async_request_refresh()
+        finally:
+            running = False
+
+    @callback
+    def changed() -> None:
+        nonlocal running
+        if not running and runtime.docker.data is not None:
+            running = True
+            entry.async_create_background_task(hass, check(), f"{DOMAIN} early starts")
+
+    entry.async_on_unload(runtime.docker.async_add_listener(changed))
+
+
+def _watch_mqtt(hass: HomeAssistant, entry: DockerAppsConfigEntry) -> None:
+    """The MQTT integration's broker changed: the apps that use it get the new
+    settings. Its options flow can save more than once: acted on after a pause."""
+    runtime = entry.runtime_data
+    if runtime.read_only:
+        return
+
+    cancel: list = []
+
+    async def sync(_now) -> None:
+        cancel.clear()
+        changed = await runtime.manager.async_sync_mqtt(runtime.docker.data)
+        if changed:
+            await runtime.docker.async_request_refresh()
+
+    @callback
+    def entry_changed(change: ConfigEntryChange, changed: ConfigEntry) -> None:
+        if changed.domain != "mqtt" or change != ConfigEntryChange.UPDATED:
+            return
+
+        for stop in cancel:
+            stop()
+
+        cancel[:] = [async_call_later(hass, MQTT_SYNC_DELAY, sync)]
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, entry_changed)
+    )
+    entry.async_on_unload(lambda: [stop() for stop in cancel])
 
 
 async def _async_entry_updated(

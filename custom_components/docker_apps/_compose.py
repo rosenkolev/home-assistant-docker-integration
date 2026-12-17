@@ -1503,12 +1503,14 @@ class ComposeEngine:
         skip: set[str] | None = None,
         started: list[str] | None = None,
         kept: dict[str, str] | None = None,
+        create_only: set[str] | None = None,
     ) -> None:
         """Create or update the project, like `docker compose up -d`.
 
         `started` gets the services whose new container started: from then on the
         new version may have changed its data (a database migration). With `kept`,
         a replaced container is stopped and kept instead of removed (service: id).
+        The containers of `create_only` services (jobs) are made, not started.
         """
         order = start_order(model, services)
         for name in order:
@@ -1539,7 +1541,9 @@ class ComposeEngine:
                 # not recreated, but up like the rest of the app (an update of a
                 # stopped app starts it); also there for `network_mode: service:x`
                 if current := by_service.get(name):
-                    if current[0].get("State") != "running":
+                    if current[0].get("State") != "running" and not (
+                        create_only and name in create_only
+                    ):
                         await self.client.async_container_action(
                             current[0]["Id"], "start"
                         )
@@ -1556,6 +1560,7 @@ class ComposeEngine:
                 force_recreate,
                 started,
                 kept,
+                start=not (create_only and name in create_only),
             )
 
         if remove_orphans and services is None:
@@ -1574,6 +1579,7 @@ class ComposeEngine:
         force: bool,
         started: list[str] | None = None,
         kept: dict[str, str] | None = None,
+        start: bool = True,
     ) -> str:
         config = build_container_config(model, name, running)
         image = await self._async_image(config["Image"])
@@ -1603,7 +1609,7 @@ class ComposeEngine:
             for raw in old:
                 await self.async_remove(raw["Id"])
 
-            if keep.get("State") != "running":
+            if start and keep.get("State") != "running":
                 await self.client.async_container_action(keep["Id"], "start")
 
             return keep["Id"]
@@ -1641,6 +1647,9 @@ class ComposeEngine:
                 dict.fromkeys([name, *endpoint.get("Aliases", [])])
             )
             await self.client.async_network_connect(extra, container_id, endpoint)
+
+        if not start:
+            return container_id
 
         await self.client.async_container_action(container_id, "start")
         if started is not None:

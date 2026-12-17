@@ -7,6 +7,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 
 * **Setup:** stores CasaOS official, Runtipi official and `rosenkolev/docker-apps-store` (Docker Apps).
 * **Language:** run the panel scenarios in English, then the starred (★) ones in Bulgarian.
+* **Panel:** first run the [panel tests](../CONTRIBUTING.md#panel-tests); they go through its screens and dialogs with made-up data.
 * **Done when:** every scenario passes, and the Home Assistant log has no `docker_apps` errors.
 * **Store versions (section 7):** serve the store as a tarball in the sandbox (`docker run -d --network host -v /workspace/store:/srv busybox httpd -f -p 18090 -h /srv`), add `http://127.0.0.1:18090/store.tar.gz` as a Docker Apps store, and replace the tarball for each store state, then **Check for updates**.
 
@@ -52,10 +53,31 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Then the log view shows an error line
 
 **Scenario: managed and launcher**
-* When I turn Managed on for an unmanaged app
+* When I turn on "Check for updates" in Settings… for an unmanaged app and save
 * Then its update entity appears
-* When I turn on "Show in app launcher"
+* When I turn on "Show in app launcher" there and save
 * Then the launcher card lists it
+
+**Scenario: tabs**
+* Given I opened all three tabs once
+* When I switch between them
+* Then each shows its last data at once, without "Loading…", and refreshes after it
+* When I reload the page
+* Then the same tab opens
+
+**Scenario: jobs** ★
+* Given an app with a job that has a schedule, and one without
+* Then its card lists both with when they run and how the last run went, and the status of the app leaves them out
+* When I press Run now
+* Then the row says "Running…", the other buttons of the app stay usable, and a toast says how long it took
+* When the job fails
+* Then the row shows its exit code and last log line
+
+**Scenario: schedule a job** ★
+* When I press Schedule… on a job
+* Then the row says "On a schedule", and the link opens its automation
+* When I turn that automation off
+* Then the row says "Schedule off"
 
 ## 3. Dialogs ★
 
@@ -74,6 +96,10 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Given an install is running
 * When I press Esc or the close button
 * Then the dialog stays open until the install ends
+
+**Scenario: a save that fails**
+* Given the save of a dialog fails
+* Then a toast gives the reason, and the dialog stays open with what I typed
 
 ## 4. App store ★
 
@@ -138,9 +164,13 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 
 **Scenario: requirements**
 * Given an app that requires an app not installed
-* Then the dialog shows an error and how to fix it
+* Then the list marks it "not installed", and Install waits for "Install anyway"
+* When I install it anyway
+* Then it starts without that app, also on a later restart, and About says the requirement was ignored
+* Given an app that requires a device which is not there
+* Then the list says "checking…", then "not found", and Install waits for "Install anyway"
 * Given Bluetooth to Speaker (Mosquitto with `required: false`)
-* Then it says "Uses mosquitto when installed"
+* Then the list marks Mosquitto as optional
 * And it installs without Mosquitto
 
 **Scenario: MQTT**
@@ -161,6 +191,12 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * When I install Uptime Kuma
 * Then it gets the store's web port, not a random one
 
+**Scenario: jobs of a store app**
+* Given a store app with a job that has a schedule
+* Then the dialog lists the job, not ticked
+* When I tick it and install
+* Then its automation is made, and removing the app removes it
+
 **Scenario: a failed install**
 * Given an image that doesn't exist
 * Then the install fails with the reason, and nothing is left behind
@@ -168,7 +204,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 ## 6. App settings ★
 
 **Scenario: settings and passwords**
-* When I open Settings & passwords
+* When I open Variables & Passwords
 * Then passwords are hidden, Show reveals them, and Copy copies any value (also over http)
 * When I change a value and save
 * Then only the changed container is recreated, and the change is in `compose.override.yaml`
@@ -180,14 +216,20 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Then a warning asks first
 
 **Scenario: services**
-* When I turn an optional service off in Services…
+* When I turn an optional service off in Settings…
 * Then its container is removed and its data stays
 * When a required service needs it
 * Then I am asked first
 
+**Scenario: image variant**
+* Given an app with variants for some hardware
+* Then Image variant… marks the one for this host
+* When I choose one whose image doesn't exist
+* Then the change fails with the reason, and the app runs the variant it had
+
 **Scenario: about** ★
 * When I open About of a store app
-* Then I see the description, tips, links, store and version
+* Then I see the description, tips, links, store and version, at the top as in the install dialog
 * And, read-only, the same sections as the install dialog: requirements, MQTT, containers with on/off, entities
 * And the exposed ports and the host access allowed on install
 
@@ -213,7 +255,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 
 **Scenario: package update without a new version** ★
 * Given a store app at v3.4.1 whose store raised only the `revision`
-* Then the card says "Package update: v3.4.1", never a hash
+* Then the card says "New revision of v3.4.1", never a hash
 * And it says which services get a new image, or "No new images, only the app's settings change"
 * When I update
 * Then the app runs the new package, and my override and `.env` stay
@@ -260,7 +302,7 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Given a managed compose project with an older image tag
 * Then the update keeps the tag shape (no `latest`), and databases are not updated with it
 
-## 8. Dependencies
+## 8. Requirements
 
 **Scenario: required app starts first**
 * Given app A requires app B, both stopped
@@ -328,6 +370,12 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * Then the lists show at once, marked as cleaning up, and update when it ends
 
 ## 11. Uninstall
+
+**Scenario: the Remove dialog** ★
+* When I open Remove… of a store app
+* Then no folder is named, and Remove is not red
+* When I turn on "Also delete the app folder and its data"
+* Then both folders are named, and Remove is red
 
 **Scenario: remove an app**
 * When I remove a store app without its data

@@ -15,6 +15,7 @@ from custom_components.docker_apps import (
     async_remove_config_entry_device,
     async_update_app_devices,
     config_flow,
+    entity,
     websocket,
 )
 from custom_components.docker_apps._docker_client import DockerError
@@ -734,3 +735,98 @@ async def test__mqtt_devices_of_an_app_are_connected_via_its_device(hass, entry)
     assert immich["entity_devices"] == [app.id, gateway.id, tv.id]
     own = len(er.async_entries_for_device(er.async_get(hass), app.id))
     assert immich["entities"] == own + 1
+
+
+async def test__device_info_is_never_read(hass, entry):
+    # newer Home Assistant has a dataclass there: no get and no item access
+    runtime = entry.runtime_data
+    app = runtime.docker.data.apps["immich"]
+    devices = dr.async_get(hass)
+    host = devices.async_get_device_by_identifier(
+        entity.host_identifier(entry.entry_id), entry.entry_id
+    )
+    with patch.object(entity, "DeviceInfo", SimpleNamespace):
+        info = entity.app_device_info(hass, entry, app)
+        assert info.name == runtime.manager.display_name(app)
+        assert info.via_device_id == host.id
+
+        with patch.object(runtime.manager, "display_version", return_value="9.9"):
+            entity.async_update_app_devices(hass, entry)
+
+    device = devices.async_get_device_by_identifier(
+        entity.app_identifier(entry.entry_id, "immich"), entry.entry_id
+    )
+    assert device.sw_version == "9.9" and device.name == info.name
+
+
+JOB = """
+  backup:
+    image: backup:1
+    restart: "no"
+    x-docker-apps:
+      job:
+        schedule: {at: "02:15"}
+"""
+
+
+async def test__a_hand_written_job_gets_its_schedule_and_button(hass, entry, tmp_path):
+    runtime = entry.runtime_data
+    config = tmp_path / "config"
+    (config / "automations.yaml").write_text("[]\n", encoding="utf-8")
+    compose = tmp_path / "apps" / "immich" / "compose.yaml"
+    compose.write_text(
+        compose.read_text(encoding="utf-8") + JOB, encoding="utf-8", newline="\n"
+    )
+    await runtime.manager.async_refresh_definitions(runtime.docker.data)
+    await runtime.schedules.async_sync(runtime.docker.data)
+    await runtime.docker.async_refresh()
+    await hass.async_block_till_done()
+
+    assert (
+        config / "blueprints" / "automation" / "docker_apps" / "run_job.yaml"
+    ).exists()
+    automations = (config / "automations.yaml").read_text(encoding="utf-8")
+    assert "id: docker_apps_immich_backup" in automations
+    assert "at: 02:15:00" in automations or "at: '02:15:00'" in automations
+    assert runtime.manager.get("immich").schedules == {"backup": "made"}
+    # made once: a second look changes nothing
+    await runtime.schedules.async_sync(runtime.docker.data)
+    assert (config / "automations.yaml").read_text(encoding="utf-8") == automations
+
+    buttons = [i for i in entity_ids(hass, entry, "button") if "backup" in i]
+    assert len(buttons) == 1
+    app = runtime.docker.data.apps["immich"]
+    definition = runtime.manager.definitions["immich"]
+    (job,) = websocket.job_states(hass, runtime, app, definition)
+    assert job["service"] == "backup" and job["schedule"]["at"] == "02:15"
+    assert job["automation_id"] == "docker_apps_immich_backup"
+    assert job["last"] is None
+
+    # the app's status leaves the job out
+    status = next(i for i in entity_ids(hass, entry, "sensor") if "immich_status" in i)
+    assert hass.states.get(status).state == "running"
+
+
+async def test__a_removed_schedule_leaves_no_automation(hass, entry, tmp_path):
+    automations = tmp_path / "config" / "automations.yaml"
+    automations.write_text("- id: docker_apps_immich_backup\n", encoding="utf-8")
+    er.async_get(hass).async_get_or_create(
+        "automation", "automation", "docker_apps_immich_backup"
+    )
+    schedules = entry.runtime_data.schedules
+    assert schedules.entity_id("immich", "backup")
+    await schedules.async_remove("immich", ["backup"])
+    assert automations.read_text(encoding="utf-8").strip() == "[]"
+    # installed again, its job has no schedule
+    assert schedules.entity_id("immich", "backup") is None
+
+
+async def test__a_failed_job_fires_an_event(hass, entry):
+    events = []
+    hass.bus.async_listen(f"{DOMAIN}_event", events.append)
+    with pytest.raises(HomeAssistantError, match="has no job"):
+        await call(hass, "run_job", app="immich", service="immich-server")
+
+    await hass.async_block_till_done()
+    assert events[-1].data["type"] == "job"
+    assert events[-1].data["action"] == "failed"

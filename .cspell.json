@@ -10,10 +10,12 @@
     "manifest.json",
     "pytest.ini",
     "reports/",
-    "custom_components/docker_apps/translations/bg.json"
+    "custom_components/docker_apps/translations/bg.json",
+    "custom_components/docker_apps/www/lit-core.min.js"
   ],
   "words": [
     "aarch",
+    "armv",
     "automations",
     "autouse",
     "blackbox",
@@ -36,7 +38,10 @@
     "homeassistant",
     "Immich",
     "Jellyfin",
+    "Nextcloud",
     "Kolev",
+    "blakeblackshear",
+    "orangepi",
     "louislam",
     "lscr",
     "markdownlint",
@@ -55,6 +60,9 @@
     "representer",
     "rknn",
     "rknpu",
+    "rocm",
+    "Rockchip",
+    "tensorrt",
     "Rosen",
     "rosenkolev",
     "Runtipi",
@@ -66,6 +74,7 @@
     "valkey",
     "vectorchord",
     "venv",
+    "xunlong",
     "Zigbee"
   ]
 }

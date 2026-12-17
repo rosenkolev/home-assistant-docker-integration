@@ -1,8 +1,9 @@
 """The `x-docker-apps` definition of an app, read from its compose file.
 
-Top level: app info (for apps that are not from another store), the apps it
-requires, MQTT, the HTTP poll and the entities. Per service: description,
-`optional` and `enabled`. Every store parser and every installed app ends up with
+Top level: app info (for apps that are not from another store), the apps, ports
+and devices it requires, MQTT, the HTTP poll, the entities and the image
+variants. Per service: description, `optional`, `enabled` and `job` (a service
+that runs on a schedule). Every store parser and every installed app ends up with
 an `AppDefinition`; a part that is wrong is left out with a problem, the rest
 stays usable.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -233,21 +235,166 @@ _REQUIRE_PORT = vol.Schema(
 )
 
 
+def _device(value: Any) -> str:
+    """A device of the host: /dev/cec1, /dev/serial/by-id/usb-..."""
+    text = str(value).strip()
+    parts = text.split("/")
+    if not text.startswith("/dev/") or any(p in ("", ".", "..") for p in parts[1:]):
+        raise vol.Invalid(f"'{value}' is not a device path like /dev/cec1")
+
+    return text
+
+
+_REQUIRE_DEVICE = vol.Schema(
+    {
+        vol.Required("device"): _device,
+        vol.Optional("timeout", default=60): vol.All(duration, vol.Range(1, 1800)),
+    }
+)
+
+
 def _requirement(item: Any) -> dict:
-    """An app or a port; checked by its key, so an error names the real problem."""
+    """An app, a port or a device; checked by its key, so an error names the
+    real problem."""
     if isinstance(item, dict) and "port" in item:
         return _REQUIRE_PORT(item)
+
+    if isinstance(item, dict) and "device" in item:
+        return _REQUIRE_DEVICE(item)
 
     return _REQUIRE_APP(item)
 
 
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _time(value: Any) -> str:
+    """A time of day as HH:MM."""
+    match = _TIME.match(str(value).strip())
+    if not match:
+        raise vol.Invalid(f"'{value}' is not a time like 03:30")
+
+    return f"{int(match[1]):02d}:{match[2]}"
+
+
+def _every(value: Any) -> int:
+    """How often, in seconds: minutes that divide an hour or hours that divide a
+    day. Home Assistant's time pattern starts again each hour and each day."""
+    seconds = duration(value)
+    minutes, rest = divmod(seconds, 60)
+    if rest or not minutes:
+        raise vol.Invalid(f"'{value}' is not whole minutes")
+
+    if minutes < 60 and 60 % minutes == 0:
+        return seconds
+
+    if minutes % 60 == 0 and 24 * 60 % minutes == 0:
+        return seconds
+
+    raise vol.Invalid(
+        f"'{value}' can't repeat evenly: use minutes that divide an hour "
+        "(5m, 15m, 30m) or hours that divide a day (1h, 6h, 24h)"
+    )
+
+
+def _refuse(wrong: Callable[[dict], bool], message: str):
+    def check(spec: dict) -> dict:
+        if wrong(spec):
+            raise vol.Invalid(message)
+
+        return spec
+
+    return check
+
+
+def _one_of(*keys: str):
+    def check(spec: dict) -> dict:
+        if sum(key in spec for key in keys) != 1:
+            raise vol.Invalid(f"give one of {', '.join(keys)}")
+
+        return spec
+
+    return check
+
+
+_SCHEDULE = vol.All(
+    vol.Schema(
+        {
+            vol.Optional("at"): _time,
+            vol.Optional("days"): vol.All(
+                vol.Coerce(list), [vol.All(vol.Lower, vol.In(DAYS))]
+            ),
+            vol.Optional("every"): _every,
+        }
+    ),
+    _one_of("at", "every"),
+    _refuse(
+        lambda spec: "days" in spec and "every" in spec,
+        "days go with at, not with every",
+    ),
+)
+_JOB = vol.All(
+    vol.Schema(
+        {
+            vol.Optional("schedule"): _SCHEDULE,
+            vol.Optional("mode", default="exit"): vol.In(("exit", "duration")),
+            vol.Optional("run_for"): vol.All(duration, vol.Range(min=1)),
+            vol.Optional("timeout", default=3600): vol.All(
+                duration, vol.Range(1, 86400)
+            ),
+            # apps the job needs only while it runs
+            vol.Optional("requires", default=[]): vol.All(
+                vol.Coerce(list), [vol.All(vol.Coerce(str), vol.Length(min=1))]
+            ),
+        }
+    ),
+    _refuse(
+        lambda spec: spec["mode"] == "duration" and not spec.get("run_for"),
+        "mode duration needs run_for",
+    ),
+)
 _SERVICE = vol.Schema(
     {
         vol.Optional("description"): vol.Any(str, dict),
         vol.Optional("optional", default=False): bool,
         vol.Optional("enabled", default=True): bool,
     },
-    extra=vol.ALLOW_EXTRA,  # keys of later features (schedules) don't break this one
+    extra=vol.ALLOW_EXTRA,  # keys of other features (job) are checked on their own
+)
+# hardware a variant is for: chip:rockchip, gpu:nvidia, gpu:amd, gpu:intel,
+# arch:arm64, arch:amd64
+_WHEN = re.compile(r"^(chip|gpu|arch):[a-z0-9_-]+$")
+
+
+def _when(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    result = [str(item).strip().lower() for item in items]
+    for item in result:
+        if not _WHEN.match(item):
+            raise vol.Invalid(
+                f"'{item}' is not a condition like chip:rockchip or gpu:nvidia"
+            )
+
+    return result
+
+
+def _tag_template(value: Any) -> str:
+    text = str(value).strip()
+    if "{tag}" not in text or not re.fullmatch(r"[\w.{}-]+", text):
+        raise vol.Invalid(f"'{value}' is not a tag template like {{tag}}-rockchip")
+
+    return text
+
+
+_VARIANT = vol.Schema(
+    {
+        vol.Required("name"): vol.All(vol.Coerce(str), vol.Match(r"^[a-z0-9_-]+$")),
+        vol.Optional("tag", default="{tag}"): _tag_template,
+        vol.Optional("when", default=[]): _when,
+        vol.Optional("services"): vol.All(vol.Coerce(list), [vol.Coerce(str)]),
+        vol.Optional("description"): vol.Any(str, dict),
+    }
 )
 
 
@@ -291,10 +438,58 @@ class HttpDefinition:
 class Requirement:
     app: str | None = None
     port: str | None = None  # host:port that must answer
+    device: str | None = None  # a device of the host that must exist
     condition: str = "started"
     timeout: int = 120
     start: bool = True
     required: bool = True  # false: only when it is installed
+
+    @property
+    def kind(self) -> str:
+        return "port" if self.port else "device" if self.device else "app"
+
+    @property
+    def name(self) -> str:
+        return self.port or self.device or self.app or ""
+
+    @property
+    def key(self) -> str:
+        """Names it in the settings: device:/dev/cec1."""
+        return f"{self.kind}:{self.name}"
+
+
+@dataclass
+class Schedule:
+    at: str | None = None  # HH:MM
+    days: list[str] = field(default_factory=list)  # empty: every day
+    every: int | None = None  # seconds
+
+
+@dataclass
+class JobDefinition:
+    """A service that runs on its schedule or on demand, then stops."""
+
+    schedule: Schedule | None = None  # None: on demand only
+    mode: str = "exit"  # exit: until it stops; duration: for run_for
+    run_for: int | None = None
+    timeout: int = 3600
+    requires: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Variant:
+    """An image build for some hardware: its tag is `tag` with {tag} the tag of
+    the compose file."""
+
+    name: str
+    tag: str = "{tag}"
+    when: list[str] = field(default_factory=list)  # any of them; empty: default
+    services: list[str] | None = None  # None: every service
+    description: str = ""
+
+    def info(self) -> dict:
+        """For the panel."""
+        return {"name": self.name, "when": self.when, "description": self.description}
 
 
 @dataclass
@@ -306,6 +501,7 @@ class ServiceDefinition:
     # has compose profiles: off unless one is turned on (by the app, or turned off
     # by the user)
     profiles: bool = False
+    job: JobDefinition | None = None
 
     def text(self, language: str | None = None) -> str:
         """The description in a Home Assistant language, else in English."""
@@ -320,7 +516,18 @@ class AppDefinition:
     mqtt: dict[str, str] | None = None
     http: HttpDefinition | None = None
     entities: dict[str, EntityDefinition] = field(default_factory=dict)
+    variants: list[Variant] = field(default_factory=list)
+    # the variant the user or the hardware chose (kept in the override)
+    variant: str | None = None
     problems: list[str] = field(default_factory=list)
+
+    @property
+    def jobs(self) -> dict[str, JobDefinition]:
+        return {
+            name: service.job
+            for name, service in self.services.items()
+            if service.job is not None
+        }
 
     def ports(self) -> set[int]:
         """The ports its entities call, other than the app's web port."""
@@ -348,6 +555,42 @@ def _error(where: str, err: vol.Invalid) -> str:
     return f"{where}: {err}"
 
 
+def _job(
+    where: str, spec: dict, job: Any, definition: AppDefinition
+) -> JobDefinition | None:
+    """The job of a service; one that would restart by itself is none."""
+    if job is None:
+        return None
+
+    try:
+        checked = _JOB(job if isinstance(job, dict) else {})
+    except vol.Invalid as err:
+        definition.problems.append(_error(f"{where}.job", err))
+        return None
+
+    restart = str(spec.get("restart") or "no").strip().strip("\"'")
+    if restart not in ("no", "on-failure") and not restart.startswith("on-failure:"):
+        definition.problems.append(
+            f'{where}: a job runs and stops: use restart: "no", not {restart}'
+        )
+        return None
+
+    schedule = checked.get("schedule")
+    return JobDefinition(
+        schedule=Schedule(
+            at=schedule.get("at"),
+            days=schedule.get("days") or [],
+            every=schedule.get("every"),
+        )
+        if schedule
+        else None,
+        mode=checked["mode"],
+        run_for=checked.get("run_for"),
+        timeout=checked["timeout"],
+        requires=checked["requires"],
+    )
+
+
 def parse_definition(compose: Any) -> AppDefinition:
     """The definition of a compose file (a parsed dict); never raises."""
     definition = AppDefinition()
@@ -359,7 +602,7 @@ def parse_definition(compose: Any) -> AppDefinition:
     definition.info = {
         k: v
         for k, v in top.items()
-        if k not in ("requires", "mqtt", "http", "entities")
+        if k not in ("requires", "mqtt", "http", "entities", "variants", "variant")
     }
 
     services = compose.get("services")
@@ -386,7 +629,33 @@ def parse_definition(compose: Any) -> AppDefinition:
             optional=service["optional"] or profiled,
             enabled=service["enabled"] and not profiled,
             profiles=profiled,
+            job=_job(f"services.{name}", spec, service.get("job"), definition),
         )
+
+    variants = top.get("variants") or []
+    for index, item in enumerate(variants if isinstance(variants, list) else []):
+        try:
+            checked = _VARIANT(item)
+        except vol.Invalid as err:
+            definition.problems.append(_error(f"variants[{index}]", err))
+            continue
+
+        if any(v.name == checked["name"] for v in definition.variants):
+            definition.problems.append(f"variants[{index}]: the name is taken")
+            continue
+
+        definition.variants.append(
+            Variant(
+                name=checked["name"],
+                tag=checked["tag"],
+                when=checked["when"],
+                services=checked.get("services"),
+                description=english(checked.get("description")),
+            )
+        )
+
+    if isinstance(top.get("variant"), str) and top["variant"].strip():
+        definition.variant = top["variant"].strip()
 
     requires = top.get("requires") or []
     for index, item in enumerate(
