@@ -26,16 +26,17 @@ const computed = (compute) => {
   };
 };
 
-// A component from its parts. `properties` are Lit's, plus `value`: the initial
-// value, or a function that makes it (for objects). `template` gets the element.
-// A property can also be computed() from the others.
+// A component from its parts. A property is its initial value, or a function that makes
+// it (for objects); or Lit's options in {}, plus `value`; or computed() from the others.
+// `template` gets the element.
 // `methods` go on the prototype, getters and Lit's own hooks (updated, ...) too.
 const component = ({ id, template, properties = {}, methods = {}, style = "", connected, disconnected }) => {
   // the page can load the module again after Home Assistant restarts
   if (customElements.get(id)) return customElements.get(id);
 
+  const all = Object.entries(properties).map(([name, options]) => [name, options?.constructor === Object ? options : { value: options }]);
   const isComputed = ([, options]) => Boolean(options.get);
-  const own = Object.entries(properties).filter((property) => !isComputed(property));
+  const own = all.filter((property) => !isComputed(property));
 
   class Component extends LitElement {
     // set from templates and scripts, never as HTML attributes
@@ -66,7 +67,7 @@ const component = ({ id, template, properties = {}, methods = {}, style = "", co
 
   Object.defineProperties(Component.prototype, {
     ...Object.getOwnPropertyDescriptors(methods),
-    ...Object.fromEntries(Object.entries(properties).filter(isComputed)),
+    ...Object.fromEntries(all.filter(isComputed)),
   });
   customElements.define(id, Component);
   return Component;
@@ -132,6 +133,9 @@ const bytes = (value) => {
   }
   return `${v.toFixed(i > 1 ? 1 : 0)} ${units[i]}`;
 };
+
+// a new set, with the key if it was not there, else without it
+const toggled = (set, key) => new Set(set.has(key) ? [...set].filter((k) => k !== key) : [...set, key]);
 
 // server time minus browser time, set on every state load
 let clockOffset = 0;
@@ -436,7 +440,7 @@ const tile = (value, label, accent = false) => html`<div class="tile ${accent ? 
 // A short state with a color: `kind` is ok, warn, busy, bad, off or info.
 component({
   id: "app-chip",
-  properties: { kind: { value: "off" }, icon: {} },
+  properties: { kind: "off", icon: {} },
   template: ({ kind, icon: name }) => html`<span class="chip ${kind}">${name ? icon(name) : nothing}<slot></slot></span>`,
   style: `
     :host { display: inline-flex; }
@@ -474,7 +478,7 @@ const block = (iconName, heading, style = "") =>
 // the slot "actions".
 component({
   id: "app-banner",
-  properties: { kind: { value: "" }, icon: {}, heading: { value: "" } },
+  properties: { kind: "", icon: {}, heading: "" },
   template: ({ kind, icon: name, heading }) =>
     heading
       ? block(name, heading, `banner ${kind}`)
@@ -553,7 +557,7 @@ const ENTITY_ICONS = {
 // A part of a dialog: a block without a color.
 component({
   id: "dialog-section",
-  properties: { heading: { value: "" }, icon: { value: "" } },
+  properties: { heading: "", icon: "" },
   template: ({ heading, icon: name }) => block(name, heading),
   style: `
     :host { display: block; margin-top: ${BLOCK_GAP}; }
@@ -570,7 +574,7 @@ const section = (iconName, heading, body) => html`<dialog-section .icon=${iconNa
 // right: a chip, a switch or a button.
 component({
   id: "item-row",
-  properties: { heading: {}, icon: { value: "" }, detail: {}, lines: { value: () => [] } },
+  properties: { heading: {}, icon: "", detail: {}, lines: () => [] },
   template: ({ heading, icon: name, detail, lines }) => html`
     <div class="grow"><div class="heading">${name ? html`${icon(name)} ` : nothing}${heading}</div>
       ${[detail, ...lines].filter(Boolean).map((line) => html`<div class="muted">${line}</div>`)}</div>
@@ -593,7 +597,7 @@ const switchRow = ({ name, label = name, detail, lines = [], on, code = false },
 // marks it. In the slot the input, and buttons after it.
 component({
   id: "labeled-field",
-  properties: { label: { value: "" }, code: { value: "" }, chip: { value: "" }, required: { value: false }, hint: {} },
+  properties: { label: "", code: "", chip: "", required: false, hint: {} },
   template: ({ label, code, chip, required, hint }) => {
     const named = label && label !== code; // else its name is all there is to say
     return html`<div class="title">${named ? html`<span>${label}${required ? " *" : ""}</span>` : html`${tag(code)}${required ? " *" : ""}`}
@@ -632,10 +636,10 @@ component({
     // { app }, or { app_id, name } for a store app to install with this name: an
     // earlier install in its folder can have changed the list
     which: {},
-    requires: { value: () => [] }, // as the dialog got them
-    looked: { value: null }, // the newest list, after everything was looked at
-    mqtt: { value: null },
-    checking: { value: false },
+    requires: () => [], // as the dialog got them
+    looked: null, // the newest list, after everything was looked at
+    mqtt: null,
+    checking: false,
   },
   template: ({ looked, requires: given, mqtt, checking }) => {
     const requires = looked || given;
@@ -719,10 +723,10 @@ const INPUT_TYPES = { password: "password", number: "number", email: "email", ur
 component({
   id: "form-fields",
   properties: {
-    fields: { value: () => [] },
-    edits: { value: () => ({}) }, // key -> what the user typed or chose
-    invalid: { value: () => new Set() },
-    shown: { value: () => new Set() }, // the passwords to read
+    fields: () => [],
+    edits: () => ({}), // key -> what the user typed or chose
+    invalid: () => new Set(),
+    shown: () => new Set(), // the passwords to read
   },
   template: (el) => html`${el.fields.map((f) => (f.hidden ? nothing : el.field(f)))}`,
   methods: {
@@ -740,7 +744,7 @@ component({
               ${f.options.map((o) => html`<option value=${o.value} ?selected=${o.value === value}>${o.label}</option>`)}</select>`
           : html`<input name=${f.key} aria-label=${f.label} type=${secret && shown ? "text" : INPUT_TYPES[f.type] || "text"} class="${f.mono ? "mono" : ""} ${this.invalid.has(f.key) ? "invalid" : ""}"
               placeholder=${f.placeholder || nothing} ?required=${f.required} .value=${value} @input=${(ev) => this.set(f.key, ev.target.value)}>`;
-      const onShow = () => (this.shown = new Set(shown ? [...this.shown].filter((key) => key !== f.key) : [...this.shown, f.key]));
+      const onShow = () => (this.shown = toggled(this.shown, f.key));
       return html`<labeled-field .label=${f.label} .code=${f.code ? f.key : ""} .required=${Boolean(f.required)} .hint=${f.hint}>${input}${secret ? showButton(shown, onShow) : nothing}</labeled-field>`;
     },
 
@@ -788,7 +792,7 @@ const isOn = (service) => Boolean(service.on ?? service.enabled);
 // or read-only an on or off chip.
 component({
   id: "service-list",
-  properties: { services: { value: () => [] }, readOnly: { value: false }, edits: { value: () => ({}) } },
+  properties: { services: () => [], readOnly: false, edits: () => ({}) },
   template: (el) => {
     // when some can be turned off, the others say that they can't
     const choices = el.services.some((s) => s.optional);
@@ -827,9 +831,9 @@ component({
 component({
   id: "service-settings",
   properties: {
-    services: { value: () => [] },
-    fields: { value: () => [] },
-    chosen: { value: () => ({}) }, // the switches, once one is touched
+    services: () => [],
+    fields: () => [],
+    chosen: () => ({}), // the switches, once one is touched
   },
   template: (el) => html`
     <service-list .services=${el.services} @services-changed=${(ev) => (el.chosen = ev.detail)}></service-list>
@@ -867,7 +871,7 @@ component({
 // While `saving` the fields are locked and it stays open.
 component({
   id: "modal-dialog",
-  properties: { heading: {}, wide: {}, saving: { value: false } },
+  properties: { heading: {}, wide: {}, saving: false },
   template: (el) => html`
     <dialog class=${el.wide ? "wide" : ""} @cancel=${(ev) => el.saving && ev.preventDefault()} @close=${el.onClose}>
       <div class="head"><div class="name grow">${el.heading}</div>${iconButton("close", "Close", () => el.close(), { disabled: el.saving })}</div>
@@ -926,7 +930,7 @@ const jobKey = (app, service) => `job:${app.key}:${service}`;
 // run went (its container), and Run now
 component({
   id: "job-row",
-  properties: { panel: {}, app: {}, job: {}, running: { value: false }, readOnly: { value: false } },
+  properties: { panel: {}, app: {}, job: {}, running: false, readOnly: false },
   template: (el) => {
     const { panel, app, job, running, readOnly } = el;
     const failure = job.last && job.last.exit_code !== 0;
@@ -979,7 +983,7 @@ component({
 
 component({
   id: "container-row",
-  properties: { panel: {}, app: {}, container: {}, busy: { value: false }, readOnly: { value: false } },
+  properties: { panel: {}, app: {}, container: {}, busy: false, readOnly: false },
   template: (el) => {
     const { panel, container: c, busy, readOnly } = el;
     const [style, label] = containerStatus(c);
@@ -1060,11 +1064,11 @@ component({
   properties: {
     panel: {},
     app: {},
-    busy: { value: false },
-    readOnly: { value: false },
-    expanded: { value: false },
-    menuOpen: { value: false },
-    sameName: { value: false }, // another app has this name: show the folder
+    busy: false,
+    readOnly: false,
+    expanded: false,
+    menuOpen: false,
+    sameName: false, // another app has this name: show the folder
     // services whose job this page started; a new list on each render of the view
     runningJobs: { value: () => [], hasChanged: (now, before) => String(now) !== String(before) },
     status: computed(({ app }) => appStatus(app)),
@@ -1328,9 +1332,9 @@ component({
   properties: {
     panel: {},
     state: {},
-    pending: { value: () => new Set() },
-    filter: { value: "" },
-    menu: { value: null }, // the app whose menu is open
+    pending: () => new Set(),
+    filter: "",
+    menu: null, // the app whose menu is open
   },
   template: (el) => {
     const { panel, state, pending, menu } = el;
@@ -1385,7 +1389,7 @@ component({
 // an app of a store
 component({
   id: "app-card",
-  properties: { panel: {}, app: {}, repository: { value: "" }, arch: { value: "" }, readOnly: { value: false } },
+  properties: { panel: {}, app: {}, repository: "", arch: "", readOnly: false },
   template: (el) => {
     const { app, repository } = el;
     return html`
@@ -1423,10 +1427,10 @@ component({
     panel: {},
     state: {},
     store: {},
-    pending: { value: () => new Set() },
-    filter: { value: "" },
-    shown: { value: STORE_PAGE },
-    chosen: { value: () => kept.chosen }, // the filters: { category, repo, installedOnly }
+    pending: () => new Set(),
+    filter: "",
+    shown: STORE_PAGE,
+    chosen: () => kept.chosen, // the filters: { category, repo, installedOnly }
     // a removed repository counts as "all"
     repo: computed(({ store, chosen }) => (store.repositories.some((r) => r.id === chosen.repo) ? chosen.repo : "")),
     inRepo: computed(({ store, repo }) => store.apps.filter((a) => !repo || a.repo_id === repo)),
@@ -1517,9 +1521,9 @@ component({
 component({
   id: "resource-table",
   properties: {
-    heading: { value: "" },
-    columns: { value: () => [] },
-    rows: { value: () => [] }, // cells; the first one is a name
+    heading: "",
+    columns: () => [],
+    rows: () => [], // cells; the first one is a name
   },
   template: ({ heading, columns, rows }) => html`
     <div class="card"><div class="section"><div class="name">${t(heading)}</div></div>
@@ -1530,7 +1534,7 @@ component({
 
 component({
   id: "resources-view",
-  properties: { panel: {}, state: {}, resources: {}, pruning: { value: false } },
+  properties: { panel: {}, state: {}, resources: {}, pruning: false },
   template: ({ panel, state, resources, pruning }) => {
     const disk = state?.disk;
     const images = [...resources.images]
@@ -1566,18 +1570,7 @@ component({
 // Each is a component around <modal-dialog>, opened with panel.openDialog(id,
 // properties), which resolves with what close() got; null when it was cancelled.
 
-const DIALOG_PROPERTIES = {
-  panel: {},
-  app: {},
-  saving: { value: false },
-};
-
 const dialogMethods = {
-  // the frame locks the fields and stays open while the dialog saves
-  updated() {
-    this.renderRoot.querySelector("modal-dialog").saving = this.saving;
-  },
-
   async close(result = null) {
     this.result = result;
     // the frame has to know that a save is over
@@ -1614,6 +1607,17 @@ const dialogMethods = {
   },
 };
 
+// A dialog: a component whose `template` is what is in the frame, and `heading` its
+// title, both from the element. The frame locks the fields and stays open while it saves.
+const dialog = ({ heading, template, wide = false, properties, methods = {}, style = DIALOG, ...others }) =>
+  component({
+    ...others,
+    properties: { panel: {}, app: {}, saving: false, ...properties },
+    template: (el) => html`<modal-dialog .heading=${heading(el)} .wide=${wide} .saving=${el.saving}>${template(el)}</modal-dialog>`,
+    methods: Object.defineProperties({ ...dialogMethods }, Object.getOwnPropertyDescriptors(methods)),
+    style,
+  });
+
 const changes = (n) => (n ? html`<span slot="foot" class="count">${t(n === 1 ? "1 change" : "{n} changes", { n })}</span>` : nothing);
 
 // Cancel and one action button, which says so while the dialog saves
@@ -1631,25 +1635,23 @@ const saveNote = () => html`<div class="notes"><app-banner .icon=${"information-
 const closeFooter = (dialog) => html`<button slot="foot" class="btn primary" @click=${() => dialog.close()}>${t("Close")}</button>`;
 
 // a question; true on the action button
-component({
+dialog({
   id: "question-dialog",
-  properties: { ...DIALOG_PROPERTIES, heading: { value: "" }, text: { value: "" }, label: { value: "" } },
-  template: (el) => html`<modal-dialog .heading=${el.heading}>
+  heading: ({ heading }) => heading,
+  properties: { heading: "", text: "", label: "" },
+  template: (el) => html`
     <div class="text">${el.text}</div>
-    ${dialogFooter(el, el.label, () => el.close(true))}
-  </modal-dialog>`,
-  methods: dialogMethods,
-  style: DIALOG,
+    ${dialogFooter(el, el.label, () => el.close(true))}`,
 });
 
 // what an update changes; true on Update
-component({
+dialog({
   id: "update-dialog",
-  properties: DIALOG_PROPERTIES,
+  heading: ({ app }) => t("Update {name}", { name: app.name }),
   template: (el) => {
     const { app } = el;
     const { update } = app;
-    return html`<modal-dialog .heading=${t("Update {name}", { name: app.name })}>
+    return html`
       <div class="versions"><span class="from mono">${update.installed}</span>${icon("arrow-right")}<span class="to mono">${update.latest}</span></div>
       ${update.store ? el.releaseNotes() : nothing}
       ${update.changes.length ? el.changes() : nothing}
@@ -1660,12 +1662,9 @@ component({
       ${app.containers.some((c) => c.is_self)
         ? html`<div class="muted">${t("Home Assistant restarts on the new version; this page reconnects in about a minute.")}</div>`
         : nothing}
-      ${dialogFooter(el, html`${icon("arrow-up")} ${t("Update")}`, () => el.close(true))}
-    </modal-dialog>`;
+      ${dialogFooter(el, html`${icon("arrow-up")} ${t("Update")}`, () => el.close(true))}`;
   },
   methods: {
-    ...dialogMethods,
-
     releaseNotes() {
       const { release_notes: notes, homepage } = this.app.update;
       const link = homepage
@@ -1698,27 +1697,25 @@ component({
 });
 
 // the version to go back to
-component({
+dialog({
   id: "rollback-dialog",
-  properties: DIALOG_PROPERTIES,
-  template: (el) => html`<modal-dialog .heading=${t("Roll back {name}", { name: el.app.name })}>
+  heading: ({ app }) => t("Roll back {name}", { name: app.name }),
+  template: (el) => html`
     <div class="muted">${t("Bring back the compose files of an earlier version. Its data is not rolled back: if the newer version already changed it (for example a database upgrade), the earlier version may not start.")}</div>
     <form-fields id="fields" .fields=${[
       { key: "version", label: t("Version"), type: "select", value: el.app.history[0], options: el.app.history.map((v) => ({ value: v, label: v })) },
     ]}></form-fields>
-    ${dialogFooter(el, t("Roll back"), () => el.close(el.form("fields").values().version))}
-  </modal-dialog>`,
-  methods: dialogMethods,
-  style: DIALOG,
+    ${dialogFooter(el, t("Roll back"), () => el.close(el.form("fields").values().version))}`,
 });
 
 // { remove_data } on Remove
-component({
+dialog({
   id: "uninstall-dialog",
-  properties: { ...DIALOG_PROPERTIES, folders: { value: () => [] }, removeData: { value: false } },
+  heading: ({ app }) => t("Remove {name}?", { name: app.name }),
+  properties: { folders: () => [], removeData: false },
   template: (el) => {
     const { app, folders, removeData } = el;
-    return html`<modal-dialog .heading=${t("Remove {name}?", { name: app.name })}>
+    return html`
       <div class="text">${t("The containers and networks of the app are removed.")}${requiredBy(app)}</div>
       ${app.store
         ? html`<label class="toggle"><input type="checkbox" name="remove-data" .checked=${removeData} @change=${(ev) => (el.removeData = ev.target.checked)}> ${t("Also delete the app folder and its data")}</label>`
@@ -1729,11 +1726,8 @@ component({
       ${
         // red only when data is deleted, with the folders named
         dialogFooter(el, t("Remove"), () => el.close({ remove_data: removeData }), { style: removeData ? "primary danger" : "primary" })
-      }
-    </modal-dialog>`;
+      }`;
   },
-  methods: dialogMethods,
-  style: DIALOG,
 });
 
 const CLEANUP = [
@@ -1747,27 +1741,22 @@ const CLEANUP = [
 ];
 
 // what to remove, with the space each frees where Docker knows it; the prune kinds
-component({
+dialog({
   id: "cleanup-dialog",
-  properties: { ...DIALOG_PROPERTIES, disk: { value: () => ({}) }, kinds: { value: () => ["images"] } },
-  template: (el) => html`<modal-dialog .heading=${t("Clean up")}>
+  heading: () => t("Clean up"),
+  properties: { disk: () => ({}), kinds: () => new Set(["images"]) },
+  template: (el) => html`
     ${CLEANUP.map(
-      ([kind, text, size]) => html`<label class="toggle"><input type="checkbox" name=${kind} .checked=${el.kinds.includes(kind)} @change=${(ev) => el.choose(kind, ev.target.checked)}>
+      ([kind, text, size]) => html`<label class="toggle"><input type="checkbox" name=${kind} .checked=${el.kinds.has(kind)} @change=${() => (el.kinds = toggled(el.kinds, kind))}>
         <span class="text">${t(text)}</span>${el.disk[size] ? html`<span class="size">${bytes(el.disk[size])}</span>` : nothing}</label>`,
     )}
     <div class="muted hint">${t("Volumes that a container uses, running or stopped, stay. So do the volumes of installed apps without containers. This can't be undone.")}</div>
-    ${dialogFooter(el, t("Remove"), el.submit, { style: "primary danger" })}
-  </modal-dialog>`,
+    ${dialogFooter(el, t("Remove"), el.submit, { style: "primary danger" })}`,
   methods: {
-    ...dialogMethods,
-
-    choose(kind, on) {
-      this.kinds = CLEANUP.map(([k]) => k).filter((k) => (k === kind ? on : this.kinds.includes(k)));
-    },
-
     submit() {
+      const chosen = CLEANUP.map(([kind]) => kind).filter((kind) => this.kinds.has(kind));
       // "also stopped apps" is the containers prune that includes them
-      this.close(this.kinds.includes("containers_apps") ? this.kinds.filter((k) => k !== "containers") : this.kinds);
+      this.close(chosen.filter((kind) => kind !== "containers" || !this.kinds.has("containers_apps")));
     },
   },
   style: `
@@ -1777,13 +1766,14 @@ component({
   `,
 });
 
-component({
+dialog({
   id: "update-rules-dialog",
-  properties: { ...DIALOG_PROPERTIES, changed: { value: () => ({}) } }, // part -> its changed fields
+  heading: () => t("Update rules"),
+  properties: { changed: () => ({}) }, // part -> its changed fields
   template: (el) => {
     const { app } = el;
     const form = (id, fields) => html`<form-fields id=${id} .fields=${fields} @fields-changed=${(ev) => (el.changed = { ...el.changed, [id]: ev.currentTarget.changed })}></form-fields>`;
-    return html`<modal-dialog .heading=${t("Update rules")}>
+    return html`
       <app-head .small=${true} .app=${app}></app-head>
       ${section("tag-outline", t("Versions"), form("versions", [
         { key: "include", label: t("Only tags matching (regular expression)"), value: app.include, mono: true },
@@ -1799,12 +1789,9 @@ component({
           hint: rich("With <code>&#123;version&#125;</code>. Services the new version needs (for example a newer cache) are then updated with the app. A new database major version puts the update on hold."),
         },
       ]))}
-      ${saveFooter(el)}
-    </modal-dialog>`;
+      ${saveFooter(el)}`;
   },
   methods: {
-    ...dialogMethods,
-
     get count() {
       return Object.values(this.changed).reduce((sum, fields) => sum + Object.keys(fields).length, 0);
     },
@@ -1814,7 +1801,6 @@ component({
       this.close({ ...values, allow_db_minor: minor === "true" });
     },
   },
-  style: DIALOG,
 });
 
 const DESCRIPTION_PX = 60; // three lines; a longer description folds
@@ -1824,7 +1810,7 @@ const DESCRIPTION_PX = 60; // three lines; a longer description folds
 // only the icon, name and version, for the dialogs that change an app.
 component({
   id: "app-head",
-  properties: { app: {}, small: { value: false }, open: { value: false }, long: { value: false } },
+  properties: { app: {}, small: false, open: false, long: false },
   template: (el) => {
     const { app, open, long, small } = el;
     const version = app.version && t("Version {version}", { version: app.version });
@@ -1891,51 +1877,49 @@ component({
   `,
 });
 
-component({
+dialog({
   id: "about-dialog",
-  properties: { ...DIALOG_PROPERTIES, about: {} },
+  heading: () => t("About"),
+  properties: { info: {} },
   template: (el) => {
-    const { app, about } = el;
+    const { app, info } = el;
     const head = {
-      ...about,
+      ...info,
       name: app.name,
       icon: app.icon,
       version: app.version,
       web: app.web,
       background: app.store && !app.web,
-      repository: about.repository || (about.repository_removed ? t("a removed app store") : ""),
-      unlisted: !about.listed && Boolean(about.repository || about.repository_removed),
+      repository: info.repository || (info.repository_removed ? t("a removed app store") : ""),
+      unlisted: !info.listed && Boolean(info.repository || info.repository_removed),
     };
-    return html`<modal-dialog .heading=${t("About")}>
+    return html`
       <app-head .app=${head}></app-head>
-      ${about.services.length
-        ? section("layers-outline", t("Services · {n}", { n: about.services.length }), html`<service-list .services=${about.services} .readOnly=${true}></service-list>`)
+      ${info.services.length
+        ? section("layers-outline", t("Services · {n}", { n: info.services.length }), html`<service-list .services=${info.services} .readOnly=${true}></service-list>`)
         : nothing}
-      ${about.entities.length ? section("shape-outline", t("Entities · {n}", { n: about.entities.length }), html`<div>${entityList(about.entities)}</div>`) : nothing}
+      ${info.entities.length ? section("shape-outline", t("Entities · {n}", { n: info.entities.length }), html`<div>${entityList(info.entities)}</div>`) : nothing}
       <div class="notes">
-        ${about.requires.length || about.mqtt
-          ? html`<requirement-list .panel=${el.panel} .which=${{ app: app.key }} .requires=${about.requires} .mqtt=${about.mqtt}></requirement-list>`
+        ${info.requires.length || info.mqtt
+          ? html`<requirement-list .panel=${el.panel} .which=${{ app: app.key }} .requires=${info.requires} .mqtt=${info.mqtt}></requirement-list>`
           : nothing}
-        ${portsNote(about.ports, app.web?.[0])}
-        ${accessNote(about.access, t("Access to the host, allowed on install"))}
+        ${portsNote(info.ports, app.web?.[0])}
+        ${accessNote(info.access, t("Access to the host, allowed on install"))}
       </div>
-      ${closeFooter(el)}
-    </modal-dialog>`;
+      ${closeFooter(el)}`;
   },
-  methods: dialogMethods,
-  style: DIALOG,
 });
 
 // what the user switches for an app: update checks, the app launcher, its optional
 // services and the variables of those turned on
-component({
+dialog({
   id: "settings-dialog",
+  heading: () => t("Settings"),
   properties: {
-    ...DIALOG_PROPERTIES,
-    services: { value: () => [] },
-    chosen: { value: () => ({}) }, // the switches the user has touched
-    options: { value: () => ({}) }, // managed and launcher, when changed
-    question: { value: "" }, // asked before a needed service goes off
+    services: () => [],
+    chosen: () => ({}), // the switches the user has touched
+    options: () => ({}), // managed and launcher, when changed
+    question: "", // asked before a needed service goes off
     // the variables of the services that are off: asked when one is turned on
     fields: computed(({ services }) => {
       const fields = new Map();
@@ -1956,7 +1940,7 @@ component({
       { key: "managed", label: t("Check for updates"), hint: t("New versions show in Settings › Updates."), type: "boolean", value: Boolean(app.managed), hidden: !(app.compose && (app.editable || app.store)) },
       { key: "launcher", label: t("Show in app launcher"), hint: t("The app is on the launcher card."), type: "boolean", value: Boolean(app.launcher) },
     ];
-    return html`<modal-dialog .heading=${t("Settings")}>
+    return html`
       <app-head .small=${true} .app=${app}></app-head>
       ${section("tune-variant", t("General"), html`<form-fields .fields=${general} @fields-changed=${(ev) => (el.options = ev.currentTarget.changed)}></form-fields>`)}
       ${services.length
@@ -1974,12 +1958,9 @@ component({
         ? html`<app-banner class="question" .kind=${"error"} .icon=${"alert-circle-outline"}><div class="text">${question}</div>
             <button slot="actions" class="btn" @click=${() => (el.question = "")}>${t("No")}</button><button slot="actions" class="btn primary danger" @click=${el.apply}>${t("Yes")}</button></app-banner>`
         : nothing}
-      ${saveFooter(el)}
-    </modal-dialog>`;
+      ${saveFooter(el)}`;
   },
   methods: {
-    ...dialogMethods,
-
     // another choice: the question was about the one before
     onChosen(ev) {
       this.chosen = ev.detail;
@@ -2012,7 +1993,6 @@ component({
       }, t("{name} saved", { name: app.name }));
     },
   },
-  style: DIALOG,
 });
 
 // a variant as a choice: its name, whether it fits this host, and what it is for
@@ -2022,12 +2002,12 @@ const variantOption = (v, detected) => ({
 });
 
 // the build of the app's image for this host's chip or GPU
-component({
+dialog({
   id: "variant-dialog",
+  heading: () => t("Image variant"),
   properties: {
-    ...DIALOG_PROPERTIES,
     info: {},
-    chosen: { value: "" },
+    chosen: "",
     count: computed(({ chosen, info }) => Number(chosen !== (info.variant || ""))),
   },
   connected() {
@@ -2035,7 +2015,7 @@ component({
   },
   template: (el) => {
     const { app, info } = el;
-    return html`<modal-dialog .heading=${t("Image variant")}>
+    return html`
       <app-head .small=${true} .app=${app}></app-head>
       ${section("chip", t("Variant"), html`${info.variants.map(
         (v) => html`<label class="option"><item-row .heading=${html`${v.name}${v.name === info.detected ? html` <app-chip .kind=${"info"}>${t("for this host")}</app-chip>` : nothing}`}
@@ -2045,29 +2025,25 @@ component({
       <div class="muted hint">${t("The app has builds for some chips and GPUs. The one for this host is chosen on install; updates keep the one in use.")}</div>`)}
       <div class="notes"><app-banner .icon=${"information-outline"} .heading=${t("When you save")}>
         <div class="text">${t("A change pulls the other image and recreates the app; it is rolled back when the app doesn't come up.")}</div></app-banner></div>
-      ${saveFooter(el)}
-    </modal-dialog>`;
+      ${saveFooter(el)}`;
   },
   methods: {
-    ...dialogMethods,
-
     submit() {
       const { app, panel, chosen: variant } = this;
       this.save(() => panel.call("set_variant", { app: app.key, variant }), t("{name} runs the {variant} variant", { name: app.name, variant }));
     },
   },
-  style: DIALOG,
 });
 
 // the environment of the services; changes go to compose.override.yaml
-component({
+dialog({
   id: "environment-dialog",
+  heading: () => t("Variables & Passwords"),
   properties: {
-    ...DIALOG_PROPERTIES,
     info: {},
     // { id, service, key, value, now, secret, shown, custom, appValue, removed, reset },
     // and the added ones: { id, service, added, key, value }
-    variables: { value: () => [] },
+    variables: () => [],
   },
   connected() {
     const { services, custom, changed } = this.info;
@@ -2085,15 +2061,12 @@ component({
       })),
     );
   },
-  template: (el) => html`<modal-dialog .heading=${t("Variables & Passwords")}>
+  template: (el) => html`
     <app-head .small=${true} .app=${el.app}></app-head>
     ${Object.entries(el.info.services).map(([service, env]) => el.service(service, !Object.keys(env).length))}
     ${saveNote()}
-    ${saveFooter(el)}
-  </modal-dialog>`,
+    ${saveFooter(el)}`,
   methods: {
-    ...dialogMethods,
-
     service(service, empty) {
       const own = this.variables.filter((v) => v.service === service);
       return section("cube-outline", service, html`
@@ -2179,18 +2152,18 @@ component({
 });
 
 // the folders and volumes of the services; changes go to compose.override.yaml
-component({
+dialog({
   id: "volumes-dialog",
+  heading: () => t("Folders & volumes"),
   properties: {
-    ...DIALOG_PROPERTIES,
     info: {},
-    mounts: { value: () => ({}) }, // service -> its folders and volumes
-    service: { value: "" },
-    source: { value: "" },
-    target: { value: "" },
-    readOnly: { value: false },
-    suggesting: { value: false },
-    unadded: { value: "" }, // a folder filled in but not added, when Save was clicked
+    mounts: () => ({}), // service -> its folders and volumes
+    service: "",
+    source: "",
+    target: "",
+    readOnly: false,
+    suggesting: false,
+    unadded: "", // a folder filled in but not added, when Save was clicked
     // grouped suggestions for the folder field: [title, [{ source, note }]]
     known: computed(({ app, info }) => {
       const { home_assistant: ha, volumes, apps } = info.suggestions;
@@ -2222,7 +2195,7 @@ component({
     const own = mounts[service];
     const config = info.suggestions.home_assistant.find((m) => m.target === "/config")?.source;
     const seesConfig = config && own.some((m) => m.source && (m.source === config || m.source.startsWith(`${config}/`)));
-    return html`<modal-dialog .heading=${t("Folders & volumes")}>
+    return html`
       <app-head .small=${true} .app=${app}></app-head>
       ${names.length > 1
         ? section("cube-outline", t("Container"), html`<select id="service" aria-label=${t("Container")} .value=${service} @change=${(ev) => (el.service = ev.target.value)}>${names.map((name) => html`<option>${name}</option>`)}</select>`)
@@ -2236,12 +2209,9 @@ component({
         ? html`<app-banner class="unadded" role="alert" .kind=${"hold"} .icon=${"alert-outline"}><div class="text">${rich("{folder} is filled in but not added. Click Add, or Save again to save without it.", { folder: html`<code>${unadded}</code>` })}</div></app-banner>`
         : nothing}
       ${saveNote()}
-      ${saveFooter(el)}
-    </modal-dialog>`;
+      ${saveFooter(el)}`;
   },
   methods: {
-    ...dialogMethods,
-
     mount(m) {
       const own = this.mounts[this.service];
       const remove = () => (this.mounts = { ...this.mounts, [this.service]: own.filter((other) => other !== m) });
@@ -2395,21 +2365,21 @@ component({
 });
 
 // installs an app of a store
-component({
+dialog({
   id: "install-dialog",
+  heading: () => t("Install"),
   properties: {
-    ...DIALOG_PROPERTIES,
-    roots: { value: () => ({}) }, // { apps, data }: where files go
-    first: { value: true }, // no port check since the dialog opened
+    roots: () => ({}), // { apps, data }: where files go
+    first: true, // no port check since the dialog opened
     ports: {}, // the newest port check
-    chosen: { value: () => ({}) }, // the optional services: {service: on}
-    useExisting: { value: false }, // a data folder with files: only when ticked
-    allowAccess: { value: false },
-    ignoreMissing: { value: false }, // install without what it requires
-    requires: { value: () => [] }, // the newest state of the requirements
-    checking: { value: true }, // until "requirements-changed"
-    name: { value: "" }, // as the newest port check got it
-    schedules: { value: () => [] }, // jobs to run on their schedule: only when ticked
+    chosen: () => ({}), // the optional services: {service: on}
+    useExisting: false, // a data folder with files: only when ticked
+    allowAccess: false,
+    ignoreMissing: false, // install without what it requires
+    requires: () => [], // the newest state of the requirements
+    checking: true, // until "requirements-changed"
+    name: "", // as the newest port check got it
+    schedules: () => new Set(), // jobs to run on their schedule: only when ticked
   },
   connected() {
     const { app } = this;
@@ -2436,7 +2406,7 @@ component({
     const access = el.ports.access || [];
     const trust = html`<div class="consent"><label class="toggle"><input type="checkbox" name="allowAccess" .checked=${el.allowAccess}
       @change=${(ev) => (el.allowAccess = ev.target.checked)}> ${t("I trust this app with this access")}</label></div>`;
-    return html`<modal-dialog .heading=${t("Install")}>
+    return html`
       <app-head .app=${{ ...app, web: null, project: app.source, background: !app.web_port }}></app-head>
       ${section(
         "tune-variant",
@@ -2459,8 +2429,8 @@ component({
       ${jobs.length
         ? section("clock-outline", t("Jobs"), html`${jobs.map(
               (j) => switchRow(
-                { name: `schedule-${j.service}`, label: t("Run {job} on its schedule: {when}", { job: j.service, when: scheduleText(j.schedule) }), on: schedules.includes(j.service) },
-                (on) => (el.schedules = on ? [...schedules, j.service] : schedules.filter((s) => s !== j.service)),
+                { name: `schedule-${j.service}`, label: t("Run {job} on its schedule: {when}", { job: j.service, when: scheduleText(j.schedule) }), on: schedules.has(j.service) },
+                () => (el.schedules = toggled(schedules, j.service)),
               ),
             )}
             <div class="muted hint">${t("Each makes an automation, where you change when it runs. Without it, run the job from its app card.")}</div>`)
@@ -2481,12 +2451,9 @@ component({
               ${generated ? html`<div class="muted hint">${t("Passwords and secrets are generated.")}</div>` : nothing}`,
           )
         : nothing}
-      ${dialogFooter(el, t("Install"), el.install, { disabled: blocked, saving: "Installing…" })}
-    </modal-dialog>`;
+      ${dialogFooter(el, t("Install"), el.install, { disabled: blocked, saving: "Installing…" })}`;
   },
   methods: {
-    ...dialogMethods,
-
     where() {
       const { app } = this;
       const name = (app.name_en || app.name)
@@ -2620,7 +2587,7 @@ component({
               allow_host_access: this.allowAccess && Boolean(ports.access?.length),
               allowed_access: ports.access || [],
               ...this.form("variant")?.values(),
-              schedules: this.schedules,
+              schedules: [...this.schedules],
               ignore_requirements: this.ignoreMissing && Boolean(unmet(this.requires).length),
             },
             true,
@@ -2630,27 +2597,25 @@ component({
       if (this.result) panel.setTab("apps");
     },
   },
-  style: DIALOG,
 });
 
 // live logs of a container
-component({
+dialog({
   id: "logs-dialog",
-  properties: { ...DIALOG_PROPERTIES, heading: { value: "" }, containers: { value: () => [] } },
+  heading: ({ heading }) => t("Logs · {name}", { name: heading }),
+  wide: true,
+  properties: { heading: "", containers: () => [] },
   disconnected() {
     this.stop();
   },
-  template: (el) => html`<modal-dialog .wide=${true} .heading=${t("Logs · {name}", { name: el.heading })}>
+  template: (el) => html`
     <div class="toolbar">
       ${el.containers.length > 1 ? html`<select id="container" @change=${(ev) => el.start(ev.target.value)}>${el.containers.map((c) => html`<option>${c}</option>`)}</select>` : nothing}
       <label class="toggle"><input type="checkbox" id="follow" checked> ${t("Follow")}</label></div>
     <pre></pre>
     <button slot="foot" class="btn" @click=${() => el.panel.copy(el.output.textContent, el.renderRoot.querySelector("modal-dialog"))}>${icon("content-copy")} ${t("Copy")}</button>
-    ${closeFooter(el)}
-  </modal-dialog>`,
+    ${closeFooter(el)}`,
   methods: {
-    ...dialogMethods,
-
     // the text is added as it comes: not a part of the template
     get output() {
       return this.renderRoot.querySelector("pre");
@@ -2713,6 +2678,14 @@ component({
 
 // --- the panel ---
 
+const appAction = (action) => (panel, { app }) => panel.ws("app/action", { app: app.key, action });
+
+// a dialog that shows what the server knows about the app
+const infoDialog = (id, question) => async (panel, { app }) => {
+  const info = await panel.ws(question, { app: app.key });
+  panel.openDialog(id, { app, info });
+};
+
 // What the buttons do, by name: (panel, { app, container, service, tag, store }).
 // A dialog that saves by itself is not waited for, so its app stays usable.
 const ACTIONS = {
@@ -2761,8 +2734,8 @@ const ACTIONS = {
   },
 
   // what the app requires starts first, then its services in order
-  start: (panel, { app }) => panel.ws("app/action", { app: app.key, action: "start" }),
-  restart: (panel, { app }) => panel.ws("app/action", { app: app.key, action: "restart" }),
+  start: appAction("start"),
+  restart: appAction("restart"),
 
   async stop(panel, { app }) {
     const stop = await panel.openDialog("question-dialog", {
@@ -2770,7 +2743,7 @@ const ACTIONS = {
       text: html`${t("All containers of the app stop.")}${requiredBy(app)}`,
       label: t("Stop"),
     });
-    if (stop) await panel.ws("app/action", { app: app.key, action: "stop" });
+    if (stop) await appAction("stop")(panel, { app });
   },
 
   async recreate(panel, { app }) {
@@ -2798,20 +2771,11 @@ const ACTIONS = {
 
   "container-restart": (panel, { container }) => panel.call("container_restart", { container }),
 
-  async about(panel, { app }) {
-    const about = await panel.ws("app/about", { app: app.key });
-    panel.openDialog("about-dialog", { app, about });
-  },
+  about: infoDialog("about-dialog", "app/about"),
 
-  async environment(panel, { app }) {
-    const info = await panel.ws("app/environment", { app: app.key });
-    panel.openDialog("environment-dialog", { app, info });
-  },
+  environment: infoDialog("environment-dialog", "app/environment"),
 
-  async volumes(panel, { app }) {
-    const info = await panel.ws("app/volumes", { app: app.key });
-    panel.openDialog("volumes-dialog", { app, info });
-  },
+  volumes: infoDialog("volumes-dialog", "app/volumes"),
 
   async settings(panel, { app }) {
     let services = [];
@@ -2823,10 +2787,7 @@ const ACTIONS = {
     panel.openDialog("settings-dialog", { app, services });
   },
 
-  async variant(panel, { app }) {
-    const info = await panel.ws("app/variants", { app: app.key });
-    panel.openDialog("variant-dialog", { app, info });
-  },
+  variant: infoDialog("variant-dialog", "app/variants"),
 
   async "update-rules"(panel, { app }) {
     const values = await panel.openDialog("update-rules-dialog", { app });
@@ -2878,13 +2839,13 @@ component({
   properties: {
     hass: {},
     narrow: {},
-    tab: { value: tabFromHash },
+    tab: tabFromHash,
     state: {},
     store: {},
     resources: {},
-    error: { value: "" },
-    pending: { value: () => new Set() }, // keys of actions this page runs (app, container, ...)
-    pruning: { value: false },
+    error: "",
+    pending: () => new Set(), // keys of actions this page runs (app, container, ...)
+    pruning: false,
   },
   connected() {
     this.loads = 0; // the newest load wins; older answers are dropped
@@ -3053,13 +3014,13 @@ component({
       const { app, container, service, store } = detail;
       const key = action === "run-job" ? jobKey(app, service) : app?.key || container || store || action;
       if (this.pending.has(key)) return;
-      this.pending = new Set([...this.pending, key]);
+      this.pending = toggled(this.pending, key);
       try {
         await ACTIONS[action](this, detail);
       } catch (err) {
         this.showError(err);
       } finally {
-        this.pending = new Set([...this.pending].filter((k) => k !== key));
+        this.pending = toggled(this.pending, key);
       }
       this.load();
     },

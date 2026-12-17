@@ -373,7 +373,7 @@ const AGREED = ["app-chip", "app-banner", "dialog-section", "item-row", "labeled
 
 test("Design: the dialogs take their text sizes from the agreement, not from their own CSS", async () => {
   const code = await (await fetch("/www/docker-apps-panel.js")).text();
-  const parts = code.split(/\ncomponent\(\{\n {2}id: "/).slice(1).map((part) => [part.slice(0, part.indexOf('"')), part]);
+  const parts = code.split(/\n(?:component|dialog)\(\{\n {2}id: "/).slice(1).map((part) => [part.slice(0, part.indexOf('"')), part]);
   for (const id of AGREED) {
     const part = parts.find(([name]) => name === id);
     equal(Boolean(part), true, `component ${id} exists`);
@@ -385,7 +385,7 @@ test("Design: the spaces in the CSS of the dialogs are those of the agreement", 
   const code = await (await fetch("/www/docker-apps-panel.js")).text();
   const shared = ["CODE", "BLOCK", "DIALOG"].map((name) => [name, code.match(new RegExp(`\\nconst ${name} = \`[^]*?\`;`))[0]]);
   const own = code
-    .split(/\ncomponent\(\{\n {2}id: "/)
+    .split(/\n(?:component|dialog)\(\{\n {2}id: "/)
     .slice(1)
     .map((part) => [part.slice(0, part.indexOf('"')), part.slice(0, part.indexOf("\n});"))])
     .filter(([name]) => AGREED.includes(name));
