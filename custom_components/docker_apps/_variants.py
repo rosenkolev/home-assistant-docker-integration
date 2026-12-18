@@ -1,7 +1,8 @@
-"""Image variants: the build of an image for the host's chip or GPU.
+"""Variants of a service: one for the host's chip or GPU runs in its place.
 
-An app lists its variants in `x-docker-apps.variants`, each with a tag template
-(`{tag}-rockchip`) and the hardware it is for (`when: chip:rockchip`). The
+Each variant is a service of its own in the compose file, as it can need other
+devices and settings than the service it replaces. Its `x-docker-apps.variant`
+names that service and the hardware it is for (`when: chip:rockchip`). The
 hardware is read on the Docker host: its architecture and runtimes from Docker,
 the board from the device tree, GPUs from /sys/class/drm and devices from /dev.
 """
@@ -12,8 +13,7 @@ from __future__ import annotations
 
 import re
 
-from ._definition import Variant
-from ._models import split_image
+from ._definition import DEFAULT_VARIANT, AppDefinition
 
 ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm"}
 GPU_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
@@ -64,61 +64,49 @@ def probe_found_device(probe: str) -> bool:
     return any(line.strip() == "device=yes" for line in probe.splitlines())
 
 
-def choose_variant(variants: list[Variant], facts: set[str]) -> Variant | None:
-    """The first variant whose hardware the host has, else the one for any host
-    (no `when`); None when neither."""
-    for variant in variants:
-        if variant.when and any(w in facts for w in variant.when):
-            return variant
+def choose_variant(
+    definition: AppDefinition, service: str, facts: set[str] | None
+) -> str:
+    """The first variant of a service whose hardware the host has, else the default."""
+    for name, member in definition.groups[service].items():
+        variant = definition.services[member].variant
+        if variant and facts and any(need in facts for need in variant.when):
+            return name
 
-    return next((v for v in variants if not v.when), None)
-
-
-def _template_pattern(template: str) -> re.Pattern:
-    before, _, after = template.partition("{tag}")
-    return re.compile(f"^{re.escape(before)}(.+?){re.escape(after)}$")
+    return DEFAULT_VARIANT
 
 
-def base_tag(tag: str, variants: list[Variant]) -> str:
-    """The tag without the variant: 0.14.1 of 0.14.1-rockchip. The template with
-    the most text around {tag} that fits wins, so -rockchip is not read as part
-    of the version of the plain {tag}."""
-    for template in sorted(
-        {v.tag for v in variants}, key=lambda t: len(t) - len("{tag}"), reverse=True
-    ):
-        if match := _template_pattern(template).match(tag):
-            return match[1]
+def variant_info(
+    definition: AppDefinition,
+    service: str,
+    images: dict[str, str | None],
+    facts: set[str] | None,
+    language: str | None = None,
+) -> dict:
+    """The variants of a service for the panel, and the one for this host. `fits` is
+    None when the host's hardware can't be read."""
+    variants = []
+    for name, member in definition.groups[service].items():
+        own = definition.services[member]
+        when = own.variant.when if own.variant else []
+        variants.append(
+            {
+                "name": name,
+                "service": member,
+                "image": images.get(member),
+                "description": own.text(language),
+                "when": when,
+                "fits": not when or (None if facts is None else bool(facts & {*when})),
+            }
+        )
 
-    return tag
+    return {
+        "variants": variants,
+        "detected": choose_variant(definition, service, facts),
+    }
 
 
-def variant_image(image: str, variants: list[Variant], target: Variant) -> str:
-    """The image of another variant: the same version, the target's tag."""
-    name, tag, digest = split_image(image)
-    if digest or not tag or "$" in tag:
-        return image  # pinned by digest, or set by a variable: left as it is
-
-    return f"{name}:{target.tag.replace('{tag}', base_tag(tag, variants))}"
-
-
-def variant_services(variant: Variant, services: list[str]) -> list[str]:
-    return [s for s in services if variant.services is None or s in variant.services]
-
-
-def apply_variant(data: dict, variants: list[Variant], name: str | None) -> bool:
-    """Give the services of a compose file (a dict) the images of a variant;
-    True when one changed."""
-    target = next((v for v in variants if v.name == name), None)
-    services = data.get("services") if isinstance(data, dict) else None
-    if target is None or not isinstance(services, dict):
-        return False
-
-    changed = False
-    for service in variant_services(target, list(services)):
-        spec = services[service]
-        if isinstance(spec, dict) and isinstance(spec.get("image"), str):
-            image = variant_image(spec["image"], variants, target)
-            changed |= image != spec["image"]
-            spec["image"] = image
-
-    return changed
+def stopped_variants(definition: AppDefinition, on: set[str]) -> set[str]:
+    """The services of every variant group that don't run."""
+    members = {s for group in definition.groups.values() for s in group.values()}
+    return members - on

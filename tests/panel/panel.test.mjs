@@ -90,7 +90,7 @@ const canSave = (page) => !isLocked(page.buttons("Save")[0]);
 test("Settings: Save needs a change", async () => {
   const page = await openPanel();
   await page.menu("Nextcloud", "Settings…");
-  includes(page.text(), "General", "Services · 3", "web example/web The web app Port 80 Web UI always on");
+  includes(page.text(), "General", "Services · 4", "web example/web The web app Port 80 Web UI always on");
   for (const name of ["Check for updates", "ml"]) {
     equal(canSave(page), false, `can save before ${name}`);
     await page.toggle(name);
@@ -288,7 +288,6 @@ async function inEachDialog(look) {
     ["Nextcloud", "Settings…"],
     ["Nextcloud", "Variables & Passwords…"],
     ["Nextcloud", "Folders & volumes…"],
-    ["Nextcloud", "Image variant…"],
     [own, "Update rules…"],
   ]) {
     const page = await openPanel();
@@ -369,10 +368,13 @@ test("Design: a title and its subtitle touch, on the app card and in the dialogs
 
 // the components that follow the agreement
 const AGREED = ["app-chip", "app-banner", "dialog-section", "item-row", "labeled-field", "requirement-list", "form-fields", "service-list", "service-settings",
-  "modal-dialog", "app-head", "about-dialog", "settings-dialog", "environment-dialog", "volumes-dialog", "variant-dialog", "update-rules-dialog", "install-dialog"];
+  "modal-dialog", "app-head", "about-dialog", "settings-dialog", "environment-dialog", "volumes-dialog", "update-rules-dialog", "install-dialog"];
+
+// a checkout on Windows can have other line endings
+const panelCode = async () => (await (await fetch("/www/docker-apps-panel.js")).text()).replaceAll("\r\n", "\n");
 
 test("Design: the dialogs take their text sizes from the agreement, not from their own CSS", async () => {
-  const code = await (await fetch("/www/docker-apps-panel.js")).text();
+  const code = await panelCode();
   const parts = code.split(/\n(?:component|dialog)\(\{\n {2}id: "/).slice(1).map((part) => [part.slice(0, part.indexOf('"')), part]);
   for (const id of AGREED) {
     const part = parts.find(([name]) => name === id);
@@ -382,7 +384,7 @@ test("Design: the dialogs take their text sizes from the agreement, not from the
 });
 
 test("Design: the spaces in the CSS of the dialogs are those of the agreement", async () => {
-  const code = await (await fetch("/www/docker-apps-panel.js")).text();
+  const code = await panelCode();
   const shared = ["CODE", "BLOCK", "DIALOG"].map((name) => [name, code.match(new RegExp(`\\nconst ${name} = \`[^]*?\`;`))[0]]);
   const own = code
     .split(/\n(?:component|dialog)\(\{\n {2}id: "/)
@@ -560,22 +562,65 @@ test("Settings: another choice closes the question", async () => {
   excludes(page.text(), "Turn it off anyway?");
 });
 
-test("Image variant: choose another one", async () => {
+const GPU_ACCESS = ["GPU"];
+
+test("Settings: another variant of a service", async () => {
   const page = await openPanel();
-  await page.menu("Nextcloud", "Image variant…");
-  includes(page.text(), "cpu Any host", "cuda for this host For gpu:nvidia");
-  equal(canSave(page), false, "can save the one in use");
-  await page.toggle("cuda");
+  await page.menu("Nextcloud", "Settings…");
+  includes(page.text(), "vision example/vision:1 Finds faces");
+  equal([...page.field("Variant of vision").options].map((o) => o.text), ["default", "cuda · for this host"], "variants");
+  excludes(page.text(), "Graphics card", "vision-cuda");
+  equal(canSave(page), false, "can save the one that runs");
+  await page.fill("Variant of vision", "cuda");
+  includes(page.text(), "vision example/vision:1-cuda Finds faces On the graphics card", "Graphics card GPU", "1 change", "takes the place of the one that runs");
+  await page.fill("Graphics card", "1");
   await page.click("Save");
-  equal(page.fake.calls, [["docker_apps.set_variant", { app: "nextcloud", variant: "cuda" }]]);
+  equal(page.fake.calls, [["docker_apps.set_services", { app: "nextcloud", services: {}, variants: { vision: "cuda" }, values: { GPU: "1" } }]]);
 });
 
-test("Image variant: Save needs a choice when none is stored", async () => {
-  const page = await openPanel({ noVariant: true });
-  await page.menu("Nextcloud", "Image variant…");
-  equal(canSave(page), false, "can save at first");
-  await page.toggle("cuda");
-  equal(canSave(page), true, "can save a choice");
+test("Settings: a variant chosen back is no change", async () => {
+  const page = await openPanel();
+  await page.menu("Nextcloud", "Settings…");
+  await page.fill("Variant of vision", "cuda");
+  await page.fill("Variant of vision", "default");
+  equal(canSave(page), false, "can save");
+  excludes(page.text(), "Graphics card");
+});
+
+test("Settings: a service with variants that is turned off and on", async () => {
+  const page = await openPanel();
+  await page.menu("Nextcloud", "Settings…");
+  await page.toggle("vision");
+  excludes(page.text(), "Variant");
+  await page.click("Save");
+  equal(page.fake.calls, [["docker_apps.set_services", { app: "nextcloud", services: { vision: false } }]]);
+});
+
+test("Settings: the access a variant adds has to be allowed", async () => {
+  const page = await openPanel({ gpuAccess: GPU_ACCESS });
+  await page.menu("Nextcloud", "Settings…");
+  excludes(page.text(), "Access to the host");
+  await page.fill("Variant of vision", "cuda");
+  includes(page.text(), "Access to the host", "Only this variant needs it: cuda");
+  equal(canSave(page), false, "can save before it is allowed");
+  await page.toggle("I trust this app with this access");
+  await page.click("Save");
+  const { allow_host_access: allowed, allowed_access: shown } = page.fake.calls[0][1];
+  equal([allowed, shown], [true, GPU_ACCESS]);
+});
+
+test("Settings: a variant for other hardware warns", async () => {
+  const page = await openPanel({ noGpu: true });
+  await page.menu("Nextcloud", "Settings…");
+  excludes(page.text(), "Not for this host");
+  await page.fill("Variant of vision", "cuda");
+  includes(page.text(), "Not for this host", "The cuda variant of vision is for gpu:nvidia , which this host doesn't have. It may not start.");
+});
+
+test("About: the variant that runs", async () => {
+  const page = await openPanel();
+  await page.menu("Nextcloud", "About…");
+  includes(page.text(), "vision example/vision:1 Finds faces On Variant: default");
 });
 
 test("Remove: the folders are named only when they are deleted", async () => {
@@ -664,9 +709,9 @@ test("Install: with the values, services and jobs the user chose", async () => {
   const install = {
     store_app: "wiki",
     name: "wiki",
-    values: { APP_PORT: "8080", TITLE: "My wiki", MAIL: "me@example.com", MODEL: "large" },
-    services: { cache: true, ml: true },
-    variant: "cuda",
+    values: { APP_PORT: "8080", TITLE: "My wiki", MAIL: "me@example.com", MODEL: "large", GPU: "0" },
+    services: { cache: true, ml: true, vision: true },
+    variants: { vision: "cuda" },
     schedules: ["backup"],
     use_existing_data: false,
     allow_host_access: false,
@@ -676,6 +721,21 @@ test("Install: with the values, services and jobs the user chose", async () => {
   equal(page.fake.calls, [["docker_apps.install", install]]);
   equal(page.fake.messages, ["Wiki installed"]);
   includes(page.text(), "Nextcloud", "containers"); // back on the installed apps
+});
+
+test("Install: the access of the chosen variant has to be allowed", async () => {
+  const page = await openInstall({ gpuAccess: GPU_ACCESS });
+  await page.fill("Mail", "me@example.com");
+  includes(page.text(), "Access to the host");
+  equal(canInstall(page), false, "can install before it is allowed");
+  await page.toggle("I trust this app with this access");
+  equal(canInstall(page), true, "can install");
+  // the other one needs none; back again it is asked again
+  await page.fill("Variant of vision", "default");
+  excludes(page.text(), "Access to the host");
+  equal(canInstall(page), true, "can install the default");
+  await page.fill("Variant of vision", "cuda");
+  equal(canInstall(page), false, "can install after a change");
 });
 
 test("Install: a missing requirement blocks it until the user installs anyway", async () => {

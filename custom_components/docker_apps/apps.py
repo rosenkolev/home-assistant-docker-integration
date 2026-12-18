@@ -46,6 +46,7 @@ from ._compose import (
 from ._compose_file import parse_services, update_service_tag
 from ._definition import KEY as DEFINITION_KEY
 from ._definition import (
+    OFF_PROFILE,
     AppDefinition,
     Requirement,
     parse_definition,
@@ -91,8 +92,8 @@ from ._variants import (
     choose_variant,
     hardware_facts,
     probe_found_device,
-    variant_image,
-    variant_services,
+    stopped_variants,
+    variant_info,
 )
 from ._versions import is_floating, newest_tag, parse_tag, short_digest
 from ._yaml import safe_load
@@ -170,46 +171,18 @@ SCHEDULE_MADE = "made"
 SCHEDULE_OFF = "off"
 
 
-# a profile nobody turns on: a service turned off by the user
-OFF_PROFILE = "off"
-
-
 def choose_service(override: dict, name: str, on: bool, profiled: bool) -> None:
     """Keep the user's choice for an optional service in compose.override.yaml, as
     compose profiles so `docker compose` on the host runs the same services. A
-    service that is off by its own profile stays optional once it is on."""
+    service that is off by its own profile stays optional."""
     services = override["services"] = override.get("services") or {}
     spec = services[name] = services.get(name) or {}
     # `!reset` also when there is no profile to remove: it records the choice, so
     # an update doesn't turn a service off that the user turned on
     spec["profiles"] = Reset() if on else [OFF_PROFILE]
-    if on and profiled:
+    if profiled:
         own = spec[DEFINITION_KEY] = spec.get(DEFINITION_KEY) or {}
         own["optional"] = True
-
-
-def override_variant(text: str | None) -> str | None:
-    """The image variant kept in compose.override.yaml (x-docker-apps.variant)."""
-    try:
-        override = load_yaml(text or "") or {}
-    except yaml.YAMLError:
-        return None
-
-    own = override.get(DEFINITION_KEY) if isinstance(override, dict) else None
-    variant = own.get("variant") if isinstance(own, dict) else None
-    return variant if isinstance(variant, str) and variant else None
-
-
-def keep_variant(override: dict, name: str | None) -> bool:
-    """Keep a variant in compose.override.yaml; True when that changed it."""
-    own = override.get(DEFINITION_KEY)
-    own = own if isinstance(own, dict) else {}
-    if not name or own.get("variant") == name:
-        return False
-
-    own["variant"] = name
-    override[DEFINITION_KEY] = own
-    return True
 
 
 def parse_override(text: str | None, path: str) -> dict:
@@ -230,6 +203,12 @@ def parse_override(text: str | None, path: str) -> dict:
     return override
 
 
+def is_on(spec: dict, own: dict) -> bool:
+    """Whether a service runs, with what the override says about it (`own`)."""
+    profiles = own.get("profiles", spec.get("profiles"))
+    return not (isinstance(profiles, list) and profiles)  # `!reset` is not a list
+
+
 def fixed_container_names(
     compose: dict, override: dict, choices: dict[str, bool] | None = None
 ) -> dict[str, str]:
@@ -246,9 +225,7 @@ def fixed_container_names(
         own = own if isinstance(own, dict) else {}
         on = (choices or {}).get(service)
         if on is None:
-            # `!reset` (turned on) is not a list
-            profiles = own.get("profiles", spec.get("profiles"))
-            on = not (isinstance(profiles, list) and profiles)
+            on = is_on(spec, own)
 
         name = own.get("container_name") or spec.get("container_name")
         if on and isinstance(name, str) and name:
@@ -269,14 +246,75 @@ def container_name_conflicts(
     ]
 
 
-def check_choices(services: dict[str, dict], wanted: dict[str, bool]) -> None:
-    """Only optional services can be turned off."""
+def check_choices(
+    definition: AppDefinition,
+    wanted: dict[str, bool],
+    variants: dict[str, str] | None = None,
+) -> None:
+    """Only optional services can be turned off, and only the variants a service has
+    can be chosen."""
+    services, groups = definition.services, definition.groups
     for name, on in wanted.items():
+        if name in services and (variant := services[name].variant):
+            raise AppError(
+                f"{name} is the {variant.name} variant of {variant.of}: choose it "
+                f"with variants: {{{variant.of}: {variant.name}}}"
+            )
+
         if name not in services:
             raise AppError(f"service {name} not found")
 
-        if not on and not services[name]["optional"]:
+        if not on and not services[name].optional:
             raise AppError(f"{name} is required and can't be turned off")
+
+    for name, variant in (variants or {}).items():
+        if name not in groups:
+            raise AppError(f"{name} has no variants")
+
+        if variant not in groups[name]:
+            raise AppError(
+                f"{name} has no variant {variant}; it has {', '.join(groups[name])}"
+            )
+
+
+def chosen_variants(
+    definition: AppDefinition,
+    on: dict[str, bool],
+    variants: dict[str, str],
+    facts: set[str] | None,
+) -> dict[str, bool]:
+    """Which services of the variant groups run: one of each group that is on, the
+    one in `variants`, else the one for the host's hardware."""
+    return {
+        member: on.get(service, True) and name == chosen
+        for service, group in definition.groups.items()
+        for chosen in [
+            variants.get(service) or choose_variant(definition, service, facts)
+        ]
+        for name, member in group.items()
+    }
+
+
+def kept_variants(
+    definition: AppDefinition, compose: dict, override: dict, installed: set[str]
+) -> dict[str, bool]:
+    """The same after an update, for the groups the app had: the variant that ran
+    goes on running. When two ran (two services before they were variants), the
+    default one stops."""
+    specs, own = compose.get("services") or {}, override.get("services") or {}
+    plan = {}
+    for service, group in definition.groups.items():
+        if service not in installed:
+            continue
+
+        on = [
+            member
+            for member in group.values()
+            if member in installed and is_on(specs[member], own.get(member) or {})
+        ]
+        plan |= {member: member in on[-1:] for member in group.values()}
+
+    return plan
 
 
 HOST_GATEWAY = "host.docker.internal"
@@ -404,29 +442,48 @@ def started_early(dependent: list, required: list, healthy: bool) -> datetime | 
     return None
 
 
-def service_list(model: ComposeModel, language: str | None = None) -> list[dict]:
+def service_list(
+    model: ComposeModel,
+    language: str | None = None,
+    facts: set[str] | None = None,
+) -> list[dict]:
     """Each service: what the app says about it, whether it can be turned off,
-    whether it is on, and which services that are always on need it."""
-    services = model.definition.services
+    whether it is on, and which services that are always on need it. The variants of
+    a service are listed with it; `facts` is the host's hardware."""
+    definition = model.definition
+    services, groups = definition.services, definition.groups
     specs = {**model.services, **model.inactive}
-    return [
-        {
+    images = {name: spec.get("image") for name, spec in specs.items()}
+    result = []
+    for name in specs:
+        if name not in services or services[name].variant:
+            continue
+
+        group = groups.get(name, {})
+        members = {name, *group.values()}
+        running = {v: s for v, s in group.items() if s in model.services}
+        row = {
             "name": name,
-            "image": spec.get("image"),
+            "image": images[next(iter(running.values()), name)],
             "description": services[name].text(language),
             "optional": services[name].optional,
             "job": services[name].job is not None,
-            "on": name in model.services,
+            "on": bool(running) if group else name in model.services,
             "needed_by": sorted(
                 other
                 for other, other_spec in model.services.items()
-                if name in required_dependencies(other_spec)
+                if members & required_dependencies(other_spec)
                 and not services[other].optional
             ),
         }
-        for name, spec in specs.items()
-        if name in services
-    ]
+        if group:
+            row |= variant_info(definition, name, images, facts, language)
+            # the one that runs; None while the service is off
+            row["variant"] = next(iter(running), None)
+
+        result.append(row)
+
+    return result
 
 
 def default_choices(definition: AppDefinition) -> dict[str, bool]:
@@ -1102,15 +1159,13 @@ class AppManager:
                 dict(store.get("values") or {}),
                 store.get("renamed_containers", False),
                 store.get("own_data_folder", False),
-                override_variant(override),
             )
             services = parse_services(interpolate(compose, env))
             pinned = parse_services(override) if override else {}
-            optional = {
-                name
-                for name, s in parse_definition(safe_load(compose)).services.items()
-                if s.optional
-            }
+            definition = parse_definition(safe_load(compose))
+            optional = {name for name, s in definition.services.items() if s.optional}
+            # one of them runs in place of the others: the others are not new
+            optional |= stopped_variants(definition, set())
             wanted, held = {}, {}
             for name, service in services.items():
                 own = (pinned.get(name) or {}).get("image")
@@ -2156,6 +2211,18 @@ class AppManager:
 
         return self._hardware
 
+    async def async_facts(self, definition: AppDefinition) -> set[str] | None:
+        """The host's hardware, for an app whose services have variants; None when
+        it has none, or when Docker doesn't tell."""
+        if not definition.groups:
+            return None
+
+        try:
+            return await self.async_hardware()
+        except (AppError, DockerError) as err:
+            _LOGGER.warning("Can't read the host's hardware: %s", err)
+            return None
+
     async def async_recreate(self, app: AppInfo, data: DockerData, pull: bool) -> None:
         async with self._operation(app.key, "recreate"):
             model = await self.async_load_model(app)
@@ -2589,7 +2656,7 @@ class AppManager:
         if (override := self.override_path(app)) and override not in entry["files"]:
             # a service the earlier version doesn't have (an optional one turned on)
             await self._async_drop_gone_services(
-                override, await self._async_package_services(app, override)
+                app.key, override, await self._async_package_services(app, override)
             )
 
         settings = self.get(app.key)
@@ -2973,10 +3040,11 @@ class AppManager:
         data: DockerData,
         check: Callable[[ComposeModel], None] | None = None,
         turned_off: set[str] | None = None,
+        wait_for: list[str] | None = None,
     ) -> None:
         """Edit compose.override.yaml and bring the app up with it; put the file
-        back when that fails. The containers of `turned_off` services are removed
-        (their data stays)."""
+        back when that fails, or when a service of `wait_for` doesn't come up healthy.
+        The containers of `turned_off` services are removed (their data stays)."""
         path = self.override_path(app)
         if path is None:
             raise AppError(f"{app.key} has no {OVERRIDE_FILE} to keep changes in")
@@ -2995,6 +3063,8 @@ class AppManager:
             await self._write(path, content)
             try:
                 await self._async_apply(app.key, model, data, pull=False)
+                if wait_for:
+                    await self._async_wait_healthy(model.project, wait_for)
             except (ComposeError, DockerError, AppError):
                 try:
                     if original is None:
@@ -3099,11 +3169,15 @@ class AppManager:
 
         return services
 
-    async def _async_drop_gone_services(self, path: str, services: set[str]) -> None:
+    async def _async_drop_gone_services(
+        self, app_key: str, path: str, services: set[str]
+    ) -> None:
         """An update can drop or rename a service: its settings in the override
         (an optional service's choice, MQTT variables, the user's own changes)
         would then describe a service with no image, which `docker compose` and
-        this integration refuse. A service of the user's own, with an image, stays."""
+        this integration refuse. A service of the user's own, with an image, stays.
+        When the variant that ran is gone, the default one runs."""
+        known = self.definitions.get(app_key, AppDefinition()).services
 
         def edit(override: dict) -> bool:
             own = override.get("services") or {}
@@ -3115,7 +3189,10 @@ class AppManager:
             ]
             for name in gone:
                 _LOGGER.info("%s: dropped settings of removed service %s", path, name)
-                del own[name]
+                ran = is_on({}, own.pop(name) or {})
+                variant = known[name].variant if name in known else None
+                if ran and variant and variant.of in services:
+                    choose_service(override, variant.of, True, False)
 
             return bool(gone)
 
@@ -3130,10 +3207,12 @@ class AppManager:
         wanted: dict[str, bool] | None,
         is_update: bool,
         installed: set[str],
+        variants: dict[str, bool],
     ) -> None:
         """Optional services on install: the user's choice, else the app's default.
         An update keeps the state of the services it had; an optional service new
-        in it starts off when that is its default."""
+        in it starts off when that is its default. `variants` says which services of
+        the variant groups run."""
         services = definition.services
         if is_update:
             plan = {
@@ -3144,6 +3223,7 @@ class AppManager:
         else:
             plan = {**default_choices(definition), **(wanted or {})}
 
+        plan |= variants
         if not plan:
             return
 
@@ -3158,7 +3238,8 @@ class AppManager:
     async def async_services(
         self, app: AppInfo, language: str | None = None
     ) -> list[dict]:
-        return service_list(await self.async_load_model(app), language)
+        model = await self.async_load_model(app)
+        return service_list(model, language, await self.async_facts(model.definition))
 
     async def async_service_variables(self, app: AppInfo) -> list[dict]:
         """The install variables of a store app that belong to its optional
@@ -3196,26 +3277,140 @@ class AppManager:
         wanted: dict[str, bool],
         data: DockerData,
         values: dict[str, str] | None = None,
+        variants: dict[str, str] | None = None,
+        allow_host_access: bool = False,
+        allowed_access: list[str] | None = None,
     ) -> None:
         """Turn optional services on or off; kept in compose.override.yaml. A
         service turned off is removed, its data stays for when it is on again.
         The variables of a store app's services turned on (`values`) go to its
-        .env first; a required one without a value is refused."""
+        .env first; a required one without a value is refused. `variants` are the
+        variants to run ({service: variant}); a service turned on without one gets
+        the one for the host. Host access that a variant of a store app adds needs
+        `allow_host_access`, as on install."""
         path = self.override_path(app)
         base = await self.async_load_model(
             replace(app, config_files=[f for f in app.config_files if f != path])
         )
+        model = await self.async_load_model(app)
+        definition = model.definition
+        check_choices(definition, wanted, variants)
         current = {s["name"]: s for s in await self.async_services(app)}
-        check_choices(current, wanted)
-        await self._async_service_values(app, wanted, values or {})
+        groups = {*wanted, *(variants or {})} & definition.groups.keys()
+        for name in groups:
+            if not wanted.get(name, current[name]["on"]):
+                wanted = {**wanted, name: False}
+                if name in (variants or {}):
+                    raise AppError(f"{name} is off: turn it on to choose its variant")
+
+        chosen = chosen_variants(
+            definition,
+            wanted,
+            # the one that runs, unless the user chooses another
+            {
+                **{n: s["variant"] for n, s in current.items() if s.get("variant")},
+                **(variants or {}),
+            },
+            await self.async_facts(definition),
+        )
+        plan = {name: on for name, on in wanted.items() if name not in groups} | {
+            member: chosen[member]
+            for name in groups
+            for member in definition.groups[name].values()
+        }
+        started = [n for n, on in plan.items() if on and n not in model.services]
+        added = [n for n in started if n in chosen]
+        access = await self._async_variant_access(app, model, plan) if added else []
+        if access and not (
+            allow_host_access
+            and (allowed_access is None or set(access) <= set(allowed_access))
+        ):
+            raise HostAccessError(app.name, access, update=True)
+
+        # a service that runs already is asked nothing
+        await self._async_service_values(
+            app,
+            {n: on for n, on in plan.items() if n in wanted or n in added},
+            values or {},
+        )
 
         def edit(override: dict) -> None:
-            for name, on in wanted.items():
+            for name, on in plan.items():
                 choose_service(override, name, on, name in base.inactive)
 
         await self._async_change_override(
-            app, edit, data, turned_off={n for n, on in wanted.items() if not on}
+            app,
+            edit,
+            data,
+            turned_off={n for n, on in plan.items() if not on},
+            wait_for=added,
         )
+        settings = self.get(app.key)
+        if access and settings.store:
+            allowed = await self._async_allowed_access(app.key)
+            settings.store["access"] = sorted({*allowed, *access})
+            await self.async_save()
+
+    async def _async_variant_access(
+        self, app: AppInfo, model: ComposeModel, plan: dict[str, bool]
+    ) -> list[str]:
+        """The host access a store app gets with these services on, beyond what the
+        user allowed."""
+        if not self.get(app.key).store:
+            return []
+
+        on = {*model.services} - {n for n, o in plan.items() if not o}
+        on |= {n for n, o in plan.items() if o}
+        allowed = await self._async_allowed_access(app.key)
+        app_dir = self.store_paths(app.key)[0]
+        compose = await self._read(f"{app_dir}/compose.yaml") or ""
+        env = parse_env_file(await self._read(f"{app_dir}/.env") or "")
+        stopped = stopped_variants(model.definition, on)
+        access = await self.hass.async_add_executor_job(
+            self._access, compose, env, app.key, stopped
+        )
+        return [a for a in access if a not in allowed]
+
+    async def async_variants_access(self, app: AppInfo) -> dict[str, dict[str, list]]:
+        """The access each variant of a store app's services adds, beyond what the
+        user allowed: {service: {variant: access}}."""
+        if not self.get(app.key).store:
+            return {}
+
+        app_dir = self.store_paths(app.key)[0]
+        compose = await self._read(f"{app_dir}/compose.yaml") or ""
+        env = parse_env_file(await self._read(f"{app_dir}/.env") or "")
+        allowed = await self._async_allowed_access(app.key)
+        found = await self.hass.async_add_executor_job(
+            self._variants_access, compose, env, app.key
+        )
+        return {
+            service: {
+                name: [a for a in access if a not in allowed]
+                for name, access in group.items()
+            }
+            for service, group in found.items()
+        }
+
+    def _variants_access(
+        self, compose: str, env: dict[str, str], app_key: str
+    ) -> dict[str, dict[str, list[str]]]:
+        """The host access each variant adds to the rest of the app."""
+        definition = parse_definition(safe_load(compose))
+        if not definition.groups:
+            return {}
+
+        every = stopped_variants(definition, set())
+        rest = set(self._access(compose, env, app_key, every))
+        return {
+            service: {
+                name: sorted(
+                    set(self._access(compose, env, app_key, every - {member})) - rest
+                )
+                for name, member in group.items()
+            }
+            for service, group in definition.groups.items()
+        }
 
     async def _async_service_values(
         self, app: AppInfo, wanted: dict[str, bool], values: dict[str, str]
@@ -3253,59 +3448,6 @@ class AppManager:
         await self._write(env_path, set_env_values(await self._read(env_path), given))
         settings.store["values"] = {**known, **given}
         await self.async_save()
-
-    # --- variants ---
-
-    async def async_variants(self, app: AppInfo) -> dict:
-        """The variants of an app, the one in use, and the one for this host."""
-        definition = (await self.async_load_model(app)).definition
-        chosen = choose_variant(definition.variants, await self.async_hardware())
-        return {
-            "variants": [v.info() for v in definition.variants],
-            "variant": definition.variant,
-            "detected": chosen.name if chosen else None,
-        }
-
-    async def async_set_variant(
-        self, app: AppInfo, name: str, data: DockerData
-    ) -> None:
-        """Run another variant: its image tags go into the compose files (as an
-        update, rolled back when it fails), the choice into the override, so
-        updates keep it."""
-        path = self.override_path(app)
-        if path is None:
-            raise AppError(f"{app.key} has no {OVERRIDE_FILE} to keep changes in")
-
-        model = await self.async_load_model(app)
-        variants = model.definition.variants
-        target = next((v for v in variants if v.name == name), None)
-        if target is None:
-            raise AppError(f"{app.key} has no variant {name}")
-
-        changes = {}
-        for service in variant_services(target, list(model.services)):
-            image = str(model.services[service].get("image") or "")
-            new = variant_image(image, variants, target)
-            if new != image:
-                changes[service] = split_image(new)[1]
-
-        if changes:
-            # the backup is named after the version and variant in use now
-            await self._async_change_tags(
-                app,
-                changes,
-                " ".join(
-                    filter(
-                        None,
-                        (self.display_version(app, data), model.definition.variant),
-                    )
-                )
-                or None,
-                data,
-                list(changes),
-            )
-
-        await self._async_edit_override_file(path, lambda o: keep_variant(o, name))
 
     # --- jobs ---
 
@@ -3510,7 +3652,7 @@ class AppManager:
         allow_host_access: bool = False,
         allowed_access: list[str] | None = None,
         services: dict[str, bool] | None = None,
-        variant: str | None = None,
+        variants: dict[str, str] | None = None,
         schedules: list[str] | None = None,
         ignore_requirements: bool = False,
     ) -> str:
@@ -3521,8 +3663,9 @@ class AppManager:
         (Docker, host folders, privileged...) needs `allow_host_access`; for an
         update, only access the user hasn't allowed before. `allowed_access` is the
         access the user was shown: a package that asks for more (the store changed
-        in the meantime) is refused. `variant` is the image variant the user
-        chose, else the one kept from before or the one for the host's hardware.
+        in the meantime) is refused. `variants` are the variants the user chose
+        ({service: variant}); a service without one gets the one for the host's
+        hardware, and an update keeps the one that runs.
         `schedules` are the jobs the user wants on their schedule; the others
         run only on demand until the user schedules them. A new app that lacks
         something it requires is refused; with `ignore_requirements` it is installed
@@ -3592,6 +3735,21 @@ class AppManager:
                 **mqtt_values(self.hass, definition.mqtt),
                 **(values or {}),
             }
+            check_choices(definition, services or {}, variants)
+            # a broken override would stop the update halfway: refused before any change
+            override = await self.hass.async_add_executor_job(
+                parse_override, await self._read(override_path), override_path
+            )
+            variant_plan = await self._async_variant_plan(
+                store_app,
+                definition,
+                override,
+                await self._async_installed_services(compose_path)
+                if is_update
+                else set(),
+                services,
+                variants,
+            )
             # the optional services on after the install: a variable of one that
             # is off is not asked
             on = {
@@ -3600,6 +3758,7 @@ class AppManager:
                     **{n: True for n in definition.services},
                     **default_choices(definition),
                     **(services or {}),
+                    **variant_plan,
                 }.items()
                 if enabled
             }
@@ -3622,27 +3781,20 @@ class AppManager:
             rename = installed.get("renamed_containers", False) if installed else True
             # and CasaOS apps installed before keep their data folder
             own = installed.get("own_data_folder", False) if installed else True
-            chosen = await self._async_choose_variant(
-                definition,
-                variant,
-                override_variant(await self._read(override_path))
-                if installed
-                else None,
-            )
 
-            def prepare() -> (
-                tuple[str, dict[str, str], list[str], set[int], set[str], dict]
-            ):
+            def prepare() -> tuple[
+                str, dict[str, str], list[str], set[int], set[str], dict
+            ]:
                 # rendering and parsing YAML take a while: not in the loop
-                compose, env = self._render(
-                    store_app, app_key, values, rename, own, chosen
-                )
+                compose, env = self._render(store_app, app_key, values, rename, own)
                 try:
                     check_env(env)  # before anything is written
                 except ValueError as err:
                     raise AppError(f"{store_app.name}: {err}") from err
 
-                access = self._access(compose, env, app_key)
+                access = self._access(
+                    compose, env, app_key, {n for n, o in variant_plan.items() if not o}
+                )
                 rendered = interpolate(compose, env)
                 return (
                     compose,
@@ -3661,10 +3813,6 @@ class AppManager:
                 package_services,
                 rendered,
             ) = await self.hass.async_add_executor_job(prepare)
-            check_choices(
-                {n: {"optional": s.optional} for n, s in definition.services.items()},
-                services or {},
-            )
             if is_update:
                 allowed = await self._async_allowed_access(app_key)
                 new_access = [a for a in access if a not in allowed]
@@ -3691,14 +3839,12 @@ class AppManager:
                     "Choose another port."
                 )
 
-            # a broken override would stop the update halfway: refused before any change
-            override = await self.hass.async_add_executor_job(
-                parse_override, await self._read(override_path), override_path
-            )
             # a container outside the app with one of its fixed names (a test
             # container, an earlier install) would stop it halfway: refused first
             if conflicts := container_name_conflicts(
-                fixed_container_names(rendered, override, services),
+                fixed_container_names(
+                    rendered, override, {**(services or {}), **variant_plan}
+                ),
                 app_key,
                 data or await self.client.async_fetch(),
             ):
@@ -3731,11 +3877,7 @@ class AppManager:
             original_override = await self._read(override_path) if backup else None
             # services of the installed package: their state is the user's
             installed_services = (
-                set(
-                    await self.hass.async_add_executor_job(
-                        parse_services, await self._read(compose_path) or ""
-                    )
-                )
+                await self._async_installed_services(compose_path)
                 if is_update
                 else set()
             )
@@ -3754,19 +3896,20 @@ class AppManager:
                     )
                 elif is_update:
                     await self._async_drop_gone_services(
-                        override_path, package_services
+                        app_key, override_path, package_services
                     )
 
                 await self._async_store_choices(
-                    override_path, definition, services, is_update, installed_services
+                    override_path,
+                    definition,
+                    services,
+                    is_update,
+                    installed_services,
+                    variant_plan,
                 )
                 await self._async_connect_mqtt(
                     override_path, definition, store_app.main_service
                 )
-                if chosen:
-                    await self._async_edit_override_file(
-                        override_path, lambda o: keep_variant(o, chosen)
-                    )
                 model = await self.async_load_model(app)
                 await self._async_make_data_folders(model, app_key)
                 await self._async_apply(
@@ -3943,7 +4086,6 @@ class AppManager:
         values: dict[str, str],
         rename_containers: bool = True,
         own_data_folder: bool = True,
-        variant: str | None = None,
     ) -> tuple[str, dict[str, str]]:
         return render_app(
             store_app,
@@ -3958,45 +4100,58 @@ class AppManager:
             },
             rename_containers,
             own_data_folder,
-            variant,
         )
 
-    def _installed_variant(self, app_key: str) -> str | None:
-        """The variant kept in a store app's override. Reads a file: not in the
-        loop."""
-        path = f"{self.store_paths(app_key)[0]}/{OVERRIDE_FILE}"
-        return override_variant(read_text(self.local_path(path)))
+    async def _async_installed_services(self, path: str) -> set[str]:
+        """The services of the installed package."""
+        return set(
+            await self.hass.async_add_executor_job(
+                parse_services, await self._read(path) or ""
+            )
+        )
 
-    async def _async_choose_variant(
-        self, definition: AppDefinition, wanted: str | None, kept: str | None
-    ) -> str | None:
-        """The variant to install: the user's, else the one kept from before,
-        else the one for this host's hardware."""
-        names = [v.name for v in definition.variants]
-        if wanted is not None:
-            if wanted not in names:
-                raise AppError(f"no variant {wanted}; the app has {', '.join(names)}")
+    async def _async_variant_plan(
+        self,
+        store_app: StoreApp,
+        definition: AppDefinition,
+        override: dict,
+        installed: set[str],
+        services: dict[str, bool] | None = None,
+        variants: dict[str, str] | None = None,
+    ) -> dict[str, bool]:
+        """Which services of the variant groups run after an install or an update.
+        `installed` are the services of the installed package: their groups stay as
+        they are, the others are set up as on install."""
+        if not definition.groups:
+            return {}
 
-            return wanted
+        compose = await self.hass.async_add_executor_job(safe_load, store_app.compose)
+        plan = kept_variants(definition, compose, override, installed)
+        if definition.groups.keys() <= installed:
+            return plan
 
-        if not names:
-            return None
+        on = {**default_choices(definition), **(services or {})}
+        facts = await self.async_facts(definition)
+        return chosen_variants(definition, on, variants or {}, facts) | plan
 
-        if kept in names:
-            return kept
-
-        chosen = choose_variant(definition.variants, await self.async_hardware())
-        return chosen.name if chosen else None
-
-    def _access(self, compose: str, env: dict[str, str], app_key: str) -> list[str]:
-        """The host access of a rendered store app; AppError for files it would
-        read outside its folder."""
+    def _access(
+        self,
+        compose: str,
+        env: dict[str, str],
+        app_key: str,
+        stopped: set[str] | None = None,
+    ) -> list[str]:
+        """The host access of a rendered store app, without the `stopped` services;
+        AppError for files it would read outside its folder."""
         app_dir = self.store_paths(app_key)[0]
         try:
             rendered = safe_load(interpolate(compose, env)) or {}
             check_store_files(rendered, app_dir)
         except (ComposeError, yaml.YAMLError, ValueError) as err:
             raise AppError(f"{app_key}: {err}") from err
+
+        for name in stopped or ():
+            rendered["services"].pop(name, None)
 
         return host_access(rendered, app_dir, self.data_root)
 
@@ -4025,6 +4180,21 @@ class AppManager:
         """Access the new package of an installed store app asks for beyond what
         was allowed. Rendering and parsing take a while: not in the loop."""
         store = dict(self.get(app_key).store or {})
+        app_dir = self.store_paths(app_key)[0]
+        path = f"{app_dir}/{OVERRIDE_FILE}"
+        definition = await self.hass.async_add_executor_job(
+            lambda: parse_definition(safe_load(store_app.compose))
+        )
+        plan = {}
+        if definition.groups:
+            plan = await self._async_variant_plan(
+                store_app,
+                definition,
+                parse_override(await self._read(path), path),
+                await self._async_installed_services(f"{app_dir}/compose.yaml"),
+            )
+
+        stopped = {name for name, on in plan.items() if not on}
 
         def new_access() -> list[str]:
             compose, env = self._render(
@@ -4033,10 +4203,10 @@ class AppManager:
                 dict(store.get("values") or {}),
                 store.get("renamed_containers", False),
                 store.get("own_data_folder", False),
-                self._installed_variant(app_key),
             )
             allowed = self._allowed_access(app_key, store)
-            return [a for a in self._access(compose, env, app_key) if a not in allowed]
+            access = self._access(compose, env, app_key, stopped)
+            return [a for a in access if a not in allowed]
 
         return await self.hass.async_add_executor_job(new_access)
 
@@ -4111,19 +4281,27 @@ class AppManager:
         )
         values = {"APP_PORT": str(web)} if web else {}
 
-        def prepare() -> tuple[list[str], str | None, set[int], dict[str, str]]:
+        def prepare() -> tuple[list[str], dict, str | None, set[int], dict[str, str]]:
             # rendering and parsing YAML take a while: not in the loop
             compose, env = self._render(store_app, key, values)
             try:
-                access, error = self._access(compose, env, key), None
+                every = stopped_variants(parse_definition(safe_load(compose)), set())
+                access = self._access(compose, env, key, every)
+                variants, error = self._variants_access(compose, env, key), None
             except AppError as err:
-                access, error = [], str(err)
+                access, variants, error = [], {}, str(err)
 
             rendered = interpolate(compose, env)
             names = fixed_container_names(safe_load(rendered) or {}, {})
-            return access, error, published_ports(rendered), names
+            return access, variants, error, published_ports(rendered), names
 
-        access, error, wanted, names = await self.hass.async_add_executor_job(prepare)
+        (
+            access,
+            variants_access,
+            error,
+            wanted,
+            names,
+        ) = await self.hass.async_add_executor_job(prepare)
         name_error = name_error or error
         # as the install refuses them, but before the user fills in the dialog
         if not name_error and (taken := container_name_conflicts(names, key, data)):
@@ -4160,6 +4338,8 @@ class AppManager:
             "existing_data": existing_data,
             "reinstall": earlier is not None,
             "access": access,  # to allow in the dialog
+            # what each variant of a service adds to it
+            "variants_access": variants_access,
             # every host port the app opens, the web port too
             "ports": sorted(wanted),
             # the dialog shows these instead of the store defaults; generated

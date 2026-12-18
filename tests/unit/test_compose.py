@@ -623,6 +623,38 @@ def test__interpolate_checks_the_variable_before_the_operator():
     assert interpolate("${A-b-c}", {}) == "b-c"
 
 
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("${DIR:-${ROOT}/books}", "/data/books"),
+        ("${DIR:-${ROOT}/${APP:-wiki}}:/books", "/data/wiki:/books"),
+        ("${DIR-${NONE:-${ROOT}}}", "/data"),
+        ("${ROOT:-${NONE}/books}/x", "/data/x"),
+        ("${ROOT:+${ROOT}/books}", "/data/books"),
+        ("${EMPTY:-a}${DIR:-${ROOT}}$ROOT", "a/data/data"),
+        ("${DIR:-$${ROOT}}", "${ROOT}"),
+        # braces that belong to no variable, and a variable that is not closed
+        ("${NONE:-{}}", "{}"),
+        ("${DIR:-${ROOT}", "${DIR:-/data"),
+    ],
+)
+def test__a_default_can_hold_variables(text, result):
+    assert interpolate(text, {"ROOT": "/data", "EMPTY": ""}) == result
+
+
+def test__an_error_can_hold_a_variable():
+    with pytest.raises(ComposeError, match="DIR is required: not in /data"):
+        interpolate("${DIR:?not in ${ROOT}}", {"ROOT": "/data"})
+
+
+def test__variables_nested_without_end_are_refused():
+    # a package from a store must not keep Home Assistant busy
+    with pytest.raises(ComposeError, match="too many variables inside each other"):
+        interpolate("${A:-" * 5000 + "}" * 5000, {})
+
+    assert interpolate("${A:-" * 50_000, {}) == "${A:-" * 50_000
+
+
 def test__required_dependencies_leave_out_the_ones_not_required():
     assert required_dependencies({"depends_on": ["db", "cache"]}) == {"db", "cache"}
     assert required_dependencies(

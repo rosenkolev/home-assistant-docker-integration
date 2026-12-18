@@ -168,6 +168,10 @@ const busyLabel = (busy) =>
     : t(BUSY_LABELS[busy] || busy);
 
 // the containers that run all the time: not the jobs, which run now and then
+// the name of a service of an app: a variant has the one of the service it is for
+const serviceName = (app, service) => app.variants?.[service]?.of || service;
+const serviceText = (app, service) => [serviceName(app, service), app.variants?.[service]?.name].filter(Boolean).join(" · ");
+
 const steadyContainers = (app) => app.containers.filter((c) => !(app.jobs || []).some((j) => j.service === c.service));
 
 const appStatus = (app) => {
@@ -397,6 +401,7 @@ const DIALOG = `
   .groups { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: ${SPACE.xs} ${SPACE.m}; margin: 0; }
   .groups dt { color: var(--secondary-text-color); }
   .groups dd { margin: 0; }
+  app-banner > .text + .text, .groups + .text { margin-top: ${SPACE.xs}; }
   h3 { ${TEXT.heading} color: var(--secondary-text-color); margin: ${SPACE.l} 0 ${SPACE.xs}; }
   /* rows (<item-row>) of a list; a switch row is a label around its row */
   label.option { display: block; margin: 0; cursor: pointer; }
@@ -787,26 +792,73 @@ const variableField = (v, value = v.default) => ({ code: true, key: v.key, label
 // whether an optional service is on: an installed one, else what the app starts with
 const isOn = (service) => Boolean(service.on ?? service.enabled);
 
+// The variant of a service that is chosen: `variants` is {service: variant}, as
+// "services-changed" gives it; else the one that runs, else the one for this host.
+const chosenVariant = (service, variants) => {
+  const name = variants[service.name] ?? service.variant ?? service.detected;
+  return service.variants.find((v) => v.name === name);
+};
+
+// The services that run with these choices ({services, variants}): of one with
+// variants the service of the chosen variant.
+const runningServices = (services, chosen) =>
+  services
+    .filter((s) => !s.optional || (chosen.services[s.name] ?? isOn(s)))
+    .map((s) => (s.variants ? chosenVariant(s, chosen.variants).service : s.name));
+
+// the chosen variants that run: [service, variant]
+const runningVariants = (services, chosen) => {
+  const running = new Set(runningServices(services, chosen));
+  return services.filter((s) => s.variants).map((s) => [s, chosenVariant(s, chosen.variants)]).filter(([, v]) => running.has(v.service));
+};
+
+// a chosen variant for a chip or GPU that this host doesn't have
+const misfitNotes = (services, chosen) =>
+  runningVariants(services, chosen)
+    .filter(([, v]) => v.fits === false)
+    .map(([s, v]) => html`<app-banner .kind=${"hold"} .icon=${"alert-outline"} .heading=${t("Not for this host")}>
+      <div class="text">${rich("The {variant} variant of {name} is for {when}, which this host doesn't have. It may not start.", { variant: v.name, name: s.name, when: v.when.map((need) => html`${tag(need)} `) })}</div></app-banner>`);
+
 // Services of an app, with what the app says about them and their variables,
 // ports and folders; optional ones get a switch (`on`: installed, else `enabled`),
-// or read-only an on or off chip.
+// or read-only an on or off chip. One with variants gets a list of them, and below
+// it the slot with the service's name.
 component({
   id: "service-list",
-  properties: { services: () => [], readOnly: false, edits: () => ({}) },
+  properties: {
+    services: () => [],
+    readOnly: false,
+    edits: () => ({}), // {service: on}
+    picks: () => ({}), // {service: variant}
+  },
   template: (el) => {
     // when some can be turned off, the others say that they can't
     const choices = el.services.some((s) => s.optional);
-    return html`${el.services.map((s) => el.row(s, choices))}`;
+    return html`${el.services.map((s) => (s.variants ? el.group(s, choices) : el.row(s, choices)))}`;
   },
   methods: {
     row(s, choices) {
       const on = this.isOn(s);
       const needed = s.needed_by?.length ? t("Needed by {apps}", { apps: s.needed_by.join(", ") }) : "";
       const notes = [["Variable", s.envs], ["Port", s.ports], ["Folder", s.volumes]].flatMap(([kind, all]) => (all || []).map((i) => html`${t(kind)} ${tag(i.name)} ${i.description}`));
-      const item = { name: s.name, detail: html`${tag(s.image)} ${needed}`, lines: [s.description, ...notes], on };
+      const item = { name: s.name, detail: html`${tag(s.image)} ${needed}`, lines: [s.description, s.variant_description, ...notes], on };
       if (s.optional && !this.readOnly) return switchRow(item, (value) => this.set(s.name, value));
       const [kind, text] = s.optional ? (on ? ["ok", "On"] : ["off", "Off"]) : ["off", "always on"];
       return html`<item-row .heading=${item.name} .detail=${item.detail} .lines=${item.lines}>${s.optional || choices ? html`<app-chip .kind=${kind}>${t(text)}</app-chip>` : nothing}</item-row>`;
+    },
+
+    // a service and its variants: one service, whichever of them runs
+    group(s, choices) {
+      const chosen = chosenVariant(s, this.picks);
+      const on = !s.optional || this.isOn(s);
+      const about = on && chosen.description !== s.description ? chosen.description : "";
+      const row = this.row({ ...s, image: chosen.image, variant_description: about }, choices);
+      if (!on) return row;
+      if (this.readOnly) return html`<div class="group">${row}<div class="muted">${t("Variant: {name}", { name: chosen.name })}</div></div>`;
+      return html`<div class="group">${row}<div class="variant">
+        <labeled-field .label=${t("Variant")}><select name=${`variant-${s.name}`} aria-label=${t("Variant of {name}", { name: s.name })} .value=${chosen.name} @change=${(ev) => this.pick(s.name, ev.target.value)}>
+          ${s.variants.map((v) => html`<option value=${v.name} ?selected=${v === chosen}>${v.name}${v.name === s.detected ? ` · ${t("for this host")}` : ""}</option>`)}</select></labeled-field>
+        <slot name=${s.name}></slot></div></div>`;
     },
 
     isOn(s) {
@@ -818,12 +870,28 @@ component({
       emit(this, "services-changed", this.chosen());
     },
 
-    // the optional services: {service: on}
+    pick(name, variant) {
+      this.picks = { ...this.picks, [name]: variant };
+      emit(this, "services-changed", this.chosen());
+    },
+
+    // the optional services ({service: on}) and the variants of those that run
     chosen() {
-      return Object.fromEntries(this.services.filter((s) => s.optional).map((s) => [s.name, this.isOn(s)]));
+      const services = Object.fromEntries(this.services.filter((s) => s.optional).map((s) => [s.name, this.isOn(s)]));
+      const variants = runningVariants(this.services, { services, variants: this.picks });
+      return { services, variants: Object.fromEntries(variants.map(([s, v]) => [s.name, v.name])) };
     },
   },
-  style: `${DIALOG} :host { display: block; }`,
+  style: `
+    ${DIALOG}
+    :host { display: block; }
+    .group { padding: ${SPACE.s} 0; }
+    .group:first-child { padding-top: 0; }
+    .group:last-child { padding-bottom: 0; }
+    * + .group, .group + * { border-top: 1px solid var(--divider-color); }
+    .group > :is(item-row, label.option) { padding: 0; }
+    .variant { margin-top: ${SPACE.s}; padding-left: ${SPACE.m}; border-left: 2px solid var(--divider-color); }
+  `,
 });
 
 // The services of an app, the optional ones with a switch, and the variables (fields
@@ -833,34 +901,33 @@ component({
   properties: {
     services: () => [],
     fields: () => [],
-    chosen: () => ({}), // the switches, once one is touched
+    chosen: () => ({ services: {}, variants: {} }), // once something is touched
   },
-  template: (el) => html`
-    <service-list .services=${el.services} @services-changed=${(ev) => (el.chosen = ev.detail)}></service-list>
-    ${el.asked()}`,
+  template: (el) => {
+    const running = new Set(runningServices(el.services, el.chosen));
+    const fields = el.fields.map((f) => ({ ...f, hidden: !f.services.some((name) => running.has(name)) }));
+    // those of one service with variants go below its list
+    const groups = el.services.filter((s) => s.variants).map((s) => [s.name, new Set(s.variants.map((v) => v.service))]);
+    const groupOf = (f) => groups.find(([, names]) => f.services.every((name) => names.has(name)))?.[0];
+    const form = (name) => {
+      const own = fields.filter((f) => groupOf(f) === name);
+      return html`<form-fields slot=${name || nothing} ?hidden=${own.every((f) => f.hidden)} .fields=${own}></form-fields>`;
+    };
+    return html`
+      <service-list .services=${el.services} @services-changed=${(ev) => (el.chosen = ev.detail)}>${groups.map(([name]) => form(name))}</service-list>
+      ${form()}`;
+  },
   methods: {
-    // the fields of the services that are on
-    asked() {
-      const fields = this.fields.map((f) => ({ ...f, hidden: f.services.every((name) => !this.isOn(name)) }));
-      return html`<form-fields ?hidden=${fields.every((f) => f.hidden)} .fields=${fields}></form-fields>`;
-    },
-
-    isOn(name) {
-      const service = this.services.find((s) => s.name === name);
-      // one that is not optional is always on
-      return this.chosen[name] ?? (!service?.optional || isOn(service));
-    },
-
-    get form() {
-      return this.renderRoot.querySelector("form-fields");
+    get forms() {
+      return [...this.renderRoot.querySelectorAll("form-fields")];
     },
 
     values() {
-      return this.form.values();
+      return Object.assign({}, ...this.forms.map((form) => form.values()));
     },
 
     validate() {
-      return this.form.validate();
+      return this.forms.map((form) => form.validate()).every(Boolean);
     },
   },
   style: ":host { display: block; } form-fields { margin-top: 12px; }",
@@ -985,14 +1052,15 @@ component({
   id: "container-row",
   properties: { panel: {}, app: {}, container: {}, busy: false, readOnly: false },
   template: (el) => {
-    const { panel, container: c, busy, readOnly } = el;
+    const { panel, app, container: c, busy, readOnly } = el;
+    const variant = app.variants?.[c.service];
     const [style, label] = containerStatus(c);
     const act = (action) => () => panel.act(action, { container: c.key });
     return html`
       <div class="container">
         <span class="dot ${style}" role="img" title=${t(label)} aria-label=${t(label)}></span>
         <div class="info">
-          <div class="ellipsis"><b>${c.service || c.name}</b> <span class="muted mono">${c.image}</span></div>
+          <div class="ellipsis"><b>${c.service ? serviceName(app, c.service) : c.name}</b>${variant ? html` <app-chip .kind=${"off"}>${variant.name}</app-chip>` : nothing} <span class="muted mono">${c.image}</span></div>
           <div class="line">
             <span>${t(label)}</span>
             ${el.usage()}
@@ -1180,7 +1248,7 @@ component({
       const broken = this.steady.find(failed);
       if (!broken) return nothing;
       return html`<app-banner .kind=${"error"} .icon=${"alert-circle-outline"}>
-          <div class="title">${t("{name} stopped with exit code {code}", { name: broken.service || broken.name, code: broken.exit_code })}</div>
+          <div class="title">${t("{name} stopped with exit code {code}", { name: broken.service ? serviceName(this.app, broken.service) : broken.name, code: broken.exit_code })}</div>
           ${broken.reason ? html`<div class="reason mono">${broken.reason}</div>` : nothing}
           <button slot="actions" class="btn" @click=${() => this.panel.act("container-logs", { container: broken.key })}>${t("Logs")}</button></app-banner>`;
     },
@@ -1247,7 +1315,6 @@ component({
         "-",
         app.configurable && ["environment", "key-outline", "Variables & Passwords…"],
         app.configurable && ["volumes", "folder-multiple-outline", "Folders & volumes…"],
-        app.configurable && app.variants?.length && ["variant", "chip", "Image variant…"],
         app.managed && !app.store && ["update-rules", "tune-variant", "Update rules…"],
         ["settings", "cog-outline", "Settings…"],
         "-",
@@ -1678,7 +1745,7 @@ dialog({
       return html`<h3>${t("What changes")}</h3><div class="scroll"><table><tbody>
         <tr><th>${t("Service")}</th><th>${t("Now")}</th><th></th><th>${t("New")}</th></tr>
         ${this.app.update.changes.map(
-          (s) => html`<tr><td><b>${s.service}</b>${s.required ? html` <app-chip .kind=${"warn"}>${t("required")}</app-chip>` : nothing}${s.held ? html` ${heldChip(s.held)}` : nothing}<div class="muted mono">${s.image}</div></td>
+          (s) => html`<tr><td><b>${serviceText(this.app, s.service)}</b>${s.required ? html` <app-chip .kind=${"warn"}>${t("required")}</app-chip>` : nothing}${s.held ? html` ${heldChip(s.held)}` : nothing}<div class="muted mono">${s.image}</div></td>
             <td class="mono">${s.current}</td><td>→</td><td class="mono to"><b>${s.latest}</b></td></tr>`,
         )}</tbody></table></div>`;
     },
@@ -1686,7 +1753,7 @@ dialog({
     kept() {
       return html`<h3>${t("Stays as it is")}</h3>${list(
         this.app.update.kept.map(
-          (s) => html`<b>${s.service}</b> <span class="muted mono">${s.image}</span>${s.held ? html` ${heldChip(s.held)}` : nothing}${s.latest
+          (s) => html`<b>${serviceText(this.app, s.service)}</b> <span class="muted mono">${s.image}</span>${s.held ? html` ${heldChip(s.held)}` : nothing}${s.latest
             ? html` <app-chip .kind=${"info"}>${t("{version} available", { version: s.latest })}</app-chip>`
             : nothing}`,
         ),
@@ -1910,6 +1977,11 @@ dialog({
   },
 });
 
+// below the access to the host that variants need: which ones, and the user's consent
+const trustSwitch = (dialog) => html`<div class="consent"><label class="toggle"><input type="checkbox" name="allowAccess" .checked=${dialog.allowAccess}
+  @change=${(ev) => (dialog.allowAccess = ev.target.checked)}> ${t("I trust this app with this access")}</label></div>`;
+const variantConsent = (dialog, variants) => html`<div class="text">${t("Only this variant needs it: {name}", { name: variants.filter(([, v]) => v.access?.length).map(([, v]) => v.name).join(", ") })}</div>${trustSwitch(dialog)}`;
+
 // what the user switches for an app: update checks, the app launcher, its optional
 // services and the variables of those turned on
 dialog({
@@ -1917,25 +1989,35 @@ dialog({
   heading: () => t("Settings"),
   properties: {
     services: () => [],
-    chosen: () => ({}), // the switches the user has touched
+    chosen: () => ({ services: {}, variants: {} }), // once the user touches one
     options: () => ({}), // managed and launcher, when changed
     question: "", // asked before a needed service goes off
+    allowAccess: false, // to the host, for a variant that needs more of it
     // the variables of the services that are off: asked when one is turned on
     fields: computed(({ services }) => {
       const fields = new Map();
-      for (const s of services.filter((one) => one.optional && !one.on)) {
-        for (const v of s.variables || []) {
-          if (fields.has(v.key)) fields.get(v.key).services.push(s.name);
-          else fields.set(v.key, { ...variableField(v, v.value ?? v.default), services: [s.name] });
+      const off = services.flatMap((s) => {
+        if (s.variants) return s.variants.filter((v) => !s.on || v.name !== s.variant);
+        return s.optional && !s.on ? [{ ...s, service: s.name }] : [];
+      });
+      for (const { service, variables } of off) {
+        for (const v of variables || []) {
+          if (fields.has(v.key)) fields.get(v.key).services.push(service);
+          else fields.set(v.key, { ...variableField(v, v.value ?? v.default), services: [service] });
         }
       }
       return [...fields.values()];
     }),
-    changed: computed(({ services, chosen }) => Object.fromEntries(Object.entries(chosen).filter(([name, on]) => services.find((s) => s.name === name).on !== on))),
-    count: computed(({ changed, options }) => Object.keys(changed).length + Object.keys(options).length),
+    changed: computed(({ services, chosen }) => Object.fromEntries(Object.entries(chosen.services).filter(([name, on]) => services.find((s) => s.name === name).on !== on))),
+    // the variants that don't run yet: [service, variant]
+    added: computed(({ services, chosen }) => runningVariants(services, chosen).filter(([s, v]) => !s.on || v.name !== s.variant)),
+    access: computed(({ added }) => [...new Set(added.flatMap(([, v]) => v.access || []))].sort()),
+    count: computed(({ changed, added, options }) => new Set([...Object.keys(changed), ...added.map(([s]) => s.name)]).size + Object.keys(options).length),
+    dirty: computed(({ count, access, allowAccess }) => count > 0 && (!access.length || allowAccess)),
   },
   template: (el) => {
-    const { app, services, question } = el;
+    const { app, services, question, added } = el;
+    const switched = added.some(([s]) => s.on);
     const general = [
       { key: "managed", label: t("Check for updates"), hint: t("New versions show in Settings › Updates."), type: "boolean", value: Boolean(app.managed), hidden: !(app.compose && (app.editable || app.store)) },
       { key: "launcher", label: t("Show in app launcher"), hint: t("The app is on the launcher card."), type: "boolean", value: Boolean(app.launcher) },
@@ -1950,10 +2032,19 @@ dialog({
             html`<service-settings id="services" .services=${services} .fields=${el.fields} @services-changed=${el.onChosen}></service-settings>`,
           )
         : nothing}
-      ${services.some((s) => s.optional)
-        ? html`<div class="notes"><app-banner .icon=${"information-outline"} .heading=${t("Turning a service off")}>
-            <div class="text">${t("Its container is removed. Its data stays for when you turn it on again.")}</div></app-banner></div>`
-        : nothing}
+      <div class="notes">
+        ${misfitNotes(services, el.chosen)}
+        ${accessNote(el.access, t("Access to the host"), variantConsent(el, added))}
+        ${switched
+          ? html`<app-banner .icon=${"information-outline"} .heading=${t("When you save")}>
+              <div class="text">${t("The other variant takes the place of the one that runs. It is undone when the new one doesn't come up.")}</div>
+              <div class="text">${t("Folders and variables you added belong to one variant and don't move with the choice.")}</div></app-banner>`
+          : nothing}
+        ${services.some((s) => s.optional)
+          ? html`<app-banner .icon=${"information-outline"} .heading=${t("Turning a service off")}>
+              <div class="text">${t("Its container is removed. Its data stays for when you turn it on again.")}</div></app-banner>`
+          : nothing}
+      </div>
       ${question
         ? html`<app-banner class="question" .kind=${"error"} .icon=${"alert-circle-outline"}><div class="text">${question}</div>
             <button slot="actions" class="btn" @click=${() => (el.question = "")}>${t("No")}</button><button slot="actions" class="btn primary danger" @click=${el.apply}>${t("Yes")}</button></app-banner>`
@@ -1963,8 +2054,10 @@ dialog({
   methods: {
     // another choice: the question was about the one before
     onChosen(ev) {
+      const before = String(this.access);
       this.chosen = ev.detail;
       this.question = "";
+      if (String(this.access) !== before) this.allowAccess = false;
     },
 
     submit() {
@@ -1982,55 +2075,21 @@ dialog({
 
     apply() {
       this.question = "";
-      const { app, panel, changed, options } = this;
+      const { app, panel, changed, added, access, options } = this;
       const values = filledIn(this.form("services")?.values() || {});
       this.save(async () => {
-        if (Object.keys(changed).length) {
-          await panel.call("set_services", { app: app.key, services: changed, ...(Object.keys(values).length ? { values } : {}) });
+        if (Object.keys(changed).length || added.length) {
+          await panel.call("set_services", {
+            app: app.key,
+            services: changed,
+            ...(added.length ? { variants: Object.fromEntries(added.map(([s, v]) => [s.name, v.name])) } : {}),
+            ...(Object.keys(values).length ? { values } : {}),
+            ...(access.length ? { allow_host_access: true, allowed_access: access } : {}),
+          });
         }
         const manage = Object.entries(options).map(([key, on]) => [key, on === "true"]);
         if (manage.length) await panel.call("manage", { app: app.key, ...Object.fromEntries(manage) });
       }, t("{name} saved", { name: app.name }));
-    },
-  },
-});
-
-// a variant as a choice: its name, whether it fits this host, and what it is for
-const variantOption = (v, detected) => ({
-  value: v.name,
-  label: [v.name, v.name === detected ? t("for this host") : "", v.when.join(", ")].filter(Boolean).join(" · "),
-});
-
-// the build of the app's image for this host's chip or GPU
-dialog({
-  id: "variant-dialog",
-  heading: () => t("Image variant"),
-  properties: {
-    info: {},
-    chosen: "",
-    count: computed(({ chosen, info }) => Number(chosen !== (info.variant || ""))),
-  },
-  connected() {
-    this.chosen = this.info.variant || ""; // none is chosen for an app installed before it had variants
-  },
-  template: (el) => {
-    const { app, info } = el;
-    return html`
-      <app-head .small=${true} .app=${app}></app-head>
-      ${section("chip", t("Variant"), html`${info.variants.map(
-        (v) => html`<label class="option"><item-row .heading=${html`${v.name}${v.name === info.detected ? html` <app-chip .kind=${"info"}>${t("for this host")}</app-chip>` : nothing}`}
-          .detail=${v.when.length ? html`${t("For")} ${v.when.map((need) => html`${tag(need)} `)}` : t("Any host")} .lines=${[v.description]}>
-          <input type="radio" name="variant" aria-label=${v.name} .checked=${v.name === el.chosen} @change=${() => (el.chosen = v.name)}></item-row></label>`,
-      )}
-      <div class="muted hint">${t("The app has builds for some chips and GPUs. The one for this host is chosen on install; updates keep the one in use.")}</div>`)}
-      <div class="notes"><app-banner .icon=${"information-outline"} .heading=${t("When you save")}>
-        <div class="text">${t("A change pulls the other image and recreates the app; it is rolled back when the app doesn't come up.")}</div></app-banner></div>
-      ${saveFooter(el)}`;
-  },
-  methods: {
-    submit() {
-      const { app, panel, chosen: variant } = this;
-      this.save(() => panel.call("set_variant", { app: app.key, variant }), t("{name} runs the {variant} variant", { name: app.name, variant }));
     },
   },
 });
@@ -2069,7 +2128,7 @@ dialog({
   methods: {
     service(service, empty) {
       const own = this.variables.filter((v) => v.service === service);
-      return section("cube-outline", service, html`
+      return section("cube-outline", serviceText(this.app, service), html`
         ${own.filter((v) => !v.added && !v.removed).map((v) => this.variable(v))}
         ${empty ? html`<div class="muted">${t("No variables. Add one to change the app's settings.")}</div>` : nothing}
         ${own.filter((v) => v.added).map((v) => this.added(v))}
@@ -2198,7 +2257,7 @@ dialog({
     return html`
       <app-head .small=${true} .app=${app}></app-head>
       ${names.length > 1
-        ? section("cube-outline", t("Container"), html`<select id="service" aria-label=${t("Container")} .value=${service} @change=${(ev) => (el.service = ev.target.value)}>${names.map((name) => html`<option>${name}</option>`)}</select>`)
+        ? section("cube-outline", t("Container"), html`<select id="service" aria-label=${t("Container")} .value=${service} @change=${(ev) => (el.service = ev.target.value)}>${names.map((name) => html`<option value=${name}>${serviceText(el.app, name)}</option>`)}</select>`)
         : nothing}
       ${section("folder-outline", t("Folders · {n}", { n: own.length }), own.length ? own.map((m) => el.mount(m)) : html`<div class="muted">${t("No folders or volumes.")}</div>`)}
       ${seesConfig
@@ -2372,7 +2431,7 @@ dialog({
     roots: () => ({}), // { apps, data }: where files go
     first: true, // no port check since the dialog opened
     ports: {}, // the newest port check
-    chosen: () => ({}), // the optional services: {service: on}
+    chosen: () => ({ services: {}, variants: {} }), // as "services-changed" gives it
     useExisting: false, // a data folder with files: only when ticked
     allowAccess: false,
     ignoreMissing: false, // install without what it requires
@@ -2386,7 +2445,9 @@ dialog({
     this.ports = app.ports;
     this.requires = app.requires;
     this.name = this.where()[0].value;
-    this.chosen = Object.fromEntries((app.services || []).filter((s) => s.optional).map((s) => [s.name, isOn(s)]));
+    const services = Object.fromEntries(app.services.filter((s) => s.optional).map((s) => [s.name, isOn(s)]));
+    const variants = runningVariants(app.services, { services, variants: {} });
+    this.chosen = { services, variants: Object.fromEntries(variants.map(([s, v]) => [s.name, v.name])) };
     this.checks = 0; // only the newest port check counts
   },
   // a port check still on its way is dropped
@@ -2398,32 +2459,25 @@ dialog({
     const { app, roots, schedules } = el;
     const { notes, blocked } = el.notes();
     const jobs = app.jobs?.filter((j) => j.schedule) || [];
-    const optionalNames = new Set(app.services.filter((s) => s.optional).map((s) => s.name));
+    const optionalNames = new Set(app.services.flatMap((s) => (s.variants ? s.variants.map((v) => v.service) : s.optional ? [s.name] : [])));
     // a variable of a service that is always on is a general one
     const fields = el.variables().map((f) => (f.services?.every((name) => optionalNames.has(name)) ? f : { ...f, services: null }));
     const general = fields.filter((f) => !f.services);
     const generated = app.variables.some((v) => v.type === "random");
-    const access = el.ports.access || [];
-    const trust = html`<div class="consent"><label class="toggle"><input type="checkbox" name="allowAccess" .checked=${el.allowAccess}
-      @change=${(ev) => (el.allowAccess = ev.target.checked)}> ${t("I trust this app with this access")}</label></div>`;
+    const access = el.access();
     return html`
       <app-head .app=${{ ...app, web: null, project: app.source, background: !app.web_port }}></app-head>
       ${section(
         "tune-variant",
         t("General"),
         html`<div><form-fields id="where" .fields=${el.where()} @fields-changed=${el.checkPorts}></form-fields>
-          ${app.variants?.length
-            ? html`<form-fields id="variant" .fields=${[
-                { key: "variant", label: t("Image variant"), type: "select", value: app.variant || app.variants[0].name, options: app.variants.map((v) => variantOption(v, app.variant)) },
-              ]}></form-fields>`
-            : nothing}
           <div class="muted hint">${rich("Files go to {apps}, data to {data}.", { apps: tag(`${roots.apps}/<name>`), data: tag(`${roots.data}/<name>`) })}</div></div>`,
       )}
       ${app.services.length
         ? section(
             "layers-outline",
             t("Services · {n}", { n: app.services.length }),
-            html`<service-settings id="services" .services=${app.services} .fields=${fields.filter((f) => f.services)} @services-changed=${(ev) => (el.chosen = ev.detail)}></service-settings>`,
+            html`<service-settings id="services" .services=${app.services} .fields=${fields.filter((f) => f.services)} @services-changed=${(ev) => el.change({ chosen: ev.detail })}></service-settings>`,
           )
         : nothing}
       ${jobs.length
@@ -2440,7 +2494,8 @@ dialog({
         <requirement-list .panel=${el.panel} .which=${{ app_id: app.store_id, name: el.name || undefined }} .requires=${app.requires} .mqtt=${app.mqtt}
           @requirements-changed=${el.onRequirements}>${el.installAnyway()}</requirement-list>
         ${portsNote(el.exposed(), el.ports.web_port)}
-        ${accessNote(access, t("Access to the host"), trust)}
+        ${misfitNotes(app.services, el.chosen)}
+        ${accessNote(access, t("Access to the host"), trustSwitch(el))}
         ${notes.map(([style, text]) => banner(style === "bad" ? "alert-circle-outline" : "information-outline", html`<div class="text">${text}</div>`, style === "bad" ? "error" : ""))}
       </div>
       ${general.length || generated
@@ -2497,13 +2552,24 @@ dialog({
       }, PORT_CHECK_MS);
     },
 
-    // a different folder with files, or a different list of access (another name
-    // moves the folders), is asked again
+    // a different folder with files is asked again; another name moves the folders
     setPorts(ports) {
       if ((ports.existing_data || "") !== (this.ports.existing_data || "")) this.useExisting = false;
-      if (JSON.stringify(ports.access || []) !== JSON.stringify(this.ports.access || [])) this.allowAccess = false;
-      this.ports = ports;
-      this.first = false;
+      this.change({ ports, first: false });
+    },
+
+    // a different list of access is asked again
+    change(properties) {
+      const before = String(this.access());
+      Object.assign(this, properties);
+      if (String(this.access()) !== before) this.allowAccess = false;
+    },
+
+    // the access to the host of the app with the chosen variants
+    access() {
+      const { access = [], variants_access: added = {} } = this.ports;
+      const variants = runningVariants(this.app.services, this.chosen);
+      return [...new Set([...access, ...variants.flatMap(([s, v]) => added[s.name]?.[v.name] || [])])].sort();
     },
 
     // other missing requirements (those of another name) are asked again
@@ -2563,7 +2629,7 @@ dialog({
         notes.push(["info", t("An earlier install of {name} is in this folder. It is installed again with its passwords and settings.", { name: app.name })]);
       }
       // access beyond its own folders and ports, and what is missing: the user decides
-      blocked ||= Boolean(ports.access?.length) && !this.allowAccess;
+      blocked ||= this.access().length > 0 && !this.allowAccess;
       blocked ||= unmet(this.requires).length > 0 && !this.ignoreMissing;
       return { notes, blocked: blocked || this.checking };
     },
@@ -2582,11 +2648,11 @@ dialog({
               store_app: app.store_id,
               name,
               values: filledIn({ ...port, ...variables?.values(), ...services?.values() }),
-              services: this.chosen,
+              services: this.chosen.services,
+              ...(Object.keys(this.chosen.variants).length ? { variants: this.chosen.variants } : {}),
               use_existing_data: this.useExisting && Boolean(ports.existing_data),
-              allow_host_access: this.allowAccess && Boolean(ports.access?.length),
-              allowed_access: ports.access || [],
-              ...this.form("variant")?.values(),
+              allow_host_access: this.allowAccess && this.access().length > 0,
+              allowed_access: this.access(),
               schedules: [...this.schedules],
               ignore_requirements: this.ignoreMissing && Boolean(unmet(this.requires).length),
             },
@@ -2786,8 +2852,6 @@ const ACTIONS = {
     }
     panel.openDialog("settings-dialog", { app, services });
   },
-
-  variant: infoDialog("variant-dialog", "app/variants"),
 
   async "update-rules"(panel, { app }) {
     const values = await panel.openDialog("update-rules-dialog", { app });

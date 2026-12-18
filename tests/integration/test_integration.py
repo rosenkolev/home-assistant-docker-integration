@@ -19,11 +19,13 @@ from custom_components.docker_apps import (
     websocket,
 )
 from custom_components.docker_apps._docker_client import DockerError
+from custom_components.docker_apps._store import parse_docker_apps_compose
 from custom_components.docker_apps.apps import AppSettings
 from custom_components.docker_apps.catalog import CatalogError
 from custom_components.docker_apps.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from tests.unit.test_variants import PHOTOS
 
 
 def entity_ids(hass, entry, domain: str) -> list[str]:
@@ -830,3 +832,58 @@ async def test__a_failed_job_fires_an_event(hass, entry):
     await hass.async_block_till_done()
     assert events[-1].data["type"] == "job"
     assert events[-1].data["action"] == "failed"
+
+
+async def test__variants_of_a_service_in_the_panel(hass, entry):
+    runtime = entry.runtime_data
+    runtime.manager._hardware = {"chip:rockchip"}
+    app = parse_docker_apps_compose(PHOTOS, "repo")
+    runtime.catalog.apps[app.id] = app
+
+    async def ask(command, **data):
+        connection = MagicMock()
+        running = set(hass._background_tasks)
+        command(hass, connection, {"id": 1, **data})
+        await asyncio.gather(*(hass._background_tasks - running))
+        connection.send_error.assert_not_called()
+        return connection.send_result.call_args[0][1]
+
+    def ml(services):
+        return next(s for s in services if s["name"] == "ml")
+
+    detail = await ask(websocket.ws_store_app, app_id=app.id)
+    assert [v["name"] for v in ml(detail["services"])["variants"]] == [
+        "default",
+        "rockchip",
+    ]
+    assert ml(detail["services"])["detected"] == "rockchip"
+    assert detail["ports"]["variants_access"]["ml"]["rockchip"]
+
+    await call(hass, "install", store_app=app.id, variants={"ml": "default"})
+    await hass.async_block_till_done()
+    row = ml(await ask(websocket.ws_app_services, app="photos"))
+    assert (
+        row["variant"] == "default"
+        and "Device /dev/dri" in (row["variants"][1]["access"])
+    )
+    assert [v["key"] for v in row["variants"][1]["variables"]] == ["THREADS"]
+
+    with pytest.raises(HomeAssistantError, match="/dev/dri"):
+        await call(hass, "set_services", app="photos", variants={"ml": "rockchip"})
+
+    await call(
+        hass,
+        "set_services",
+        app="photos",
+        variants={"ml": "rockchip"},
+        allow_host_access=True,
+    )
+    await hass.async_block_till_done()
+    assert ml((await ask(websocket.ws_app_about, app="photos"))["services"])[
+        "variant"
+    ] == ("rockchip")
+    await runtime.manager.async_refresh_definitions(runtime.docker.data)
+    state = await ask(websocket.ws_state)
+    photos = next(a for a in state["apps"] if a["key"] == "photos")
+    assert photos["variants"] == {"ml-rknn": {"of": "ml", "name": "rockchip"}}
+    assert {c["service"] for c in photos["containers"]} == {"web", "ml-rknn"}

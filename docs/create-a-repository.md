@@ -74,7 +74,7 @@ x-docker-apps:
 * `${APP_PORT}`: the web port the user picked.
 * `variables`: asked on install, written to `.env`. Types: `text`, `password`, `email`, `number`, `url`, `ip`, `fqdn`, `fqdnip`, `boolean`, `random`.
 * Other info keys: `id`, `description`, `tips`, `release_notes`, `release_url`, `author`, `website`, `source`, `architectures`, `path`, `scheme`.
-* Entities, `requires`, `mqtt` and optional services: see [the reference](REFERENCE.md#the-x-docker-apps-block).
+* Entities, `requires`, `mqtt`, optional services and [variants for a chip or GPU](REFERENCE.md#variants-of-a-service): see [the reference](REFERENCE.md#the-x-docker-apps-block).
 
 ## Languages
 

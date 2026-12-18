@@ -18,7 +18,6 @@ from ._definition import AppDefinition, JobDefinition, parse_definition
 from ._docker_client import DockerError
 from ._models import LABEL_PROJECT, split_image
 from ._store import StoreApp, service_notes
-from ._variants import choose_variant
 from ._yaml import safe_load
 from .apps import AppError, mqtt_values
 from .catalog import CatalogError
@@ -39,7 +38,6 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_app_about,
         ws_app_action,
         ws_app_services,
-        ws_app_variants,
         ws_app_environment,
         ws_app_volumes,
         ws_resources,
@@ -231,7 +229,12 @@ def ws_state(
                 "containers": containers,
                 # running apps that an update stops meanwhile
                 "dependents": manager.dependents(app.key, data),
-                "variants": [v.name for v in definition.variants],
+                # the services that run in place of another one: shown by its name
+                "variants": {
+                    name: {"of": s.variant.of, "name": s.variant.name}
+                    for name, s in definition.services.items()
+                    if s.variant
+                },
                 "jobs": job_states(hass, runtime, app, definition),
             }
         )
@@ -341,23 +344,15 @@ async def ws_store_app(
     detail["repository_url"] = repository_page(repository.url) if repository else None
     detail.update(app.localized(msg.get("language")))
     # parsing YAML takes a while: not in the loop
-    detail["services"], definition = await hass.async_add_executor_job(
-        lambda: (
-            service_notes(app.compose, msg.get("language")),
-            parse_definition(safe_load(app.compose)),
-        )
+    definition = await hass.async_add_executor_job(
+        lambda: parse_definition(safe_load(app.compose))
+    )
+    facts = await runtime.manager.async_facts(definition)
+    detail["services"] = await hass.async_add_executor_job(
+        service_notes, app.compose, msg.get("language"), facts
     )
     detail.update(definition_info(hass, runtime, definition))
     detail["ports"] = await runtime.manager.async_check_ports(app, runtime.docker.data)
-    if definition.variants:
-        try:
-            hardware = await runtime.manager.async_hardware()
-        except (AppError, DockerError):
-            hardware = set()
-
-        chosen = choose_variant(definition.variants, hardware)
-        detail["variant"] = chosen.name if chosen else None
-
     connection.send_result(msg["id"], detail)
 
 
@@ -555,7 +550,6 @@ def definition_info(
         # ports and devices are looked at by ws_requirements: it takes a while
         "requires": runtime.manager.requirement_states(definition, data, app_key),
         "jobs": [job_info(name, job) for name, job in definition.jobs.items()],
-        "variants": [v.info() for v in definition.variants],
         "entities": [
             {"key": e.key, "name": e.name, "platform": e.platform}
             for e in definition.entities.values()
@@ -631,41 +625,22 @@ async def ws_app_services(
     try:
         services = await runtime.manager.async_services(app, msg.get("language"))
         variables = await runtime.manager.async_service_variables(app)
+        access = await runtime.manager.async_variants_access(app)
     except (AppError, ComposeError, OSError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
 
     # the variables a store app asks for when one of its services is turned on
     for service in services:
-        service["variables"] = [
-            v for v in variables if service["name"] in (v["services"] or [])
-        ]
+        for one in (service, *service.get("variants", [])):
+            name = one.get("service", one["name"])
+            one["variables"] = [v for v in variables if name in (v["services"] or [])]
+
+        # the host access that choosing a variant adds
+        for variant in service.get("variants", []):
+            variant["access"] = access.get(service["name"], {}).get(variant["name"], [])
 
     connection.send_result(msg["id"], services)
-
-
-@websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/app/variants", vol.Required("app"): str}
-)
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_app_variants(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
-) -> None:
-    """The image variants of an app, the one in use and the one for this host."""
-    _, runtime = get_runtime(hass)
-    app = runtime.docker.data.apps.get(msg["app"])
-    if app is None:
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "app not found")
-        return
-
-    try:
-        variants = await runtime.manager.async_variants(app)
-    except (AppError, ComposeError, DockerError, OSError) as err:
-        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
-        return
-
-    connection.send_result(msg["id"], variants)
 
 
 @websocket_api.websocket_command(

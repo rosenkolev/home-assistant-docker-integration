@@ -221,11 +221,14 @@ Manual scenarios for a full test in the sandbox (`scripts/sandbox.sh up`, `deplo
 * When a required service needs it
 * Then I am asked first
 
-**Scenario: image variant**
-* Given an app with variants for some hardware
-* Then Image variant… marks the one for this host
-* When I choose one whose image doesn't exist
-* Then the change fails with the reason, and the app runs the variant it had
+**Scenario: variants of a service**
+* Given an app with a service that has a variant for this host's chip or GPU
+* When I open its install dialog
+* Then the service shows once, with the variant for this host chosen and the access it needs
+* When I choose another variant in Settings…
+* Then its container takes the place of the one that ran, and the app card shows the same service name
+* When I choose one whose image doesn't exist, or that stops right after its start
+* Then the change fails with the reason, and the variant that ran before runs again
 
 **Scenario: about** ★
 * When I open About of a store app

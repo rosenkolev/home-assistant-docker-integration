@@ -87,7 +87,7 @@ const app = (key, name, changes = {}) => ({
   jobs: [],
   required_by: [],
   dependents: [],
-  variants: [],
+  variants: {}, // {service: { of, name }}: runs in place of another one
   history: [],
   include: "",
   exclude: "",
@@ -144,7 +144,7 @@ const APPS = [
     entities: 5,
     entity_devices: ["one", "two"],
     history: ["0.9", "0.8"],
-    variants: ["cpu", "cuda"],
+    variants: { "vision-cuda": { of: "vision", name: "cuda" } },
     dependents: ["paperless"],
     update: update({
       changes: [serviceUpdate("web"), serviceUpdate("db", { current: "15", latest: "16", held: "15.4" })],
@@ -200,6 +200,7 @@ const state = () => ({
 
 // --- the dialogs of an app ---
 
+const GPU = { key: "GPU", label: "Graphics card", type: "text", default: "0" };
 const MODEL = { key: "MODEL", label: "Model", type: "text", required: true, default: "" };
 
 const SERVICES = [
@@ -214,6 +215,29 @@ const SERVICES = [
   },
   { name: "cache", image: "redis", optional: true, on: true, needed_by: ["web"] },
   { name: "ml", image: "example/ml", optional: true, on: false, needed_by: [], variables: [MODEL] },
+  {
+    name: "vision",
+    image: "example/vision:1",
+    description: "Finds faces",
+    optional: true,
+    on: true,
+    needed_by: [],
+    variant: "default",
+    detected: options.noGpu ? "default" : "cuda",
+    variants: [
+      { name: "default", service: "vision", image: "example/vision:1", description: "Finds faces", when: [], fits: true, access: [] },
+      {
+        name: "cuda",
+        service: "vision-cuda",
+        image: "example/vision:1-cuda",
+        description: "On the graphics card",
+        when: ["gpu:nvidia"],
+        fits: !options.noGpu,
+        access: options.gpuAccess || [],
+        variables: [GPU],
+      },
+    ],
+  },
 ];
 
 const requirement = (kind, name, changes = {}) => ({ key: `${kind}:${name}`, kind, name, required: true, met: true, ignored: false, ...changes });
@@ -285,11 +309,6 @@ const volumes = () => ({
   },
 });
 
-const VARIANTS = [
-  { name: "cpu", when: [] },
-  { name: "cuda", when: ["gpu:nvidia"] },
-];
-
 // --- the app store ---
 
 const storeApp = (id, name, changes = {}) => ({
@@ -336,12 +355,15 @@ function installCheck({ web_port: port = 8080 } = {}) {
     reinstall: false,
     values: {}, // of the earlier install
     access: [], // to the host: the user has to allow it
+    variants_access: { vision: { default: [], cuda: options.gpuAccess || [] } },
     ...options.install,
   };
 }
 
 const wiki = () => ({
   ...DEFINITION,
+  // not installed: no variant runs
+  services: SERVICES.map(({ variant, ...service }) => service),
   name: "Wiki",
   tagline: "Write together",
   description: options.description || "Notes for a team",
@@ -356,13 +378,12 @@ const wiki = () => ({
   web_port: 8080,
   ports: installCheck(),
   variables: options.serviceVariables ? [{ ...MODEL, services: ["ml"] }] : [
+    { ...GPU, services: ["vision-cuda"] },
     { key: "TITLE", label: "Title", type: "text", required: true, default: "My wiki" },
     { key: "MAIL", label: "Mail", type: "email", required: true, default: "" },
     { key: "SECRET", label: "Secret", type: "random" },
     { ...MODEL, services: ["ml"] },
   ],
-  variants: VARIANTS,
-  variant: "cuda",
   jobs: [{ service: "backup", schedule: { every: 7200 } }],
 });
 
@@ -392,7 +413,6 @@ const ANSWERS = {
   "app/environment": environment,
   "app/volumes": volumes,
   "app/services": () => (options.noOptional ? SERVICES.filter((s) => !s.optional) : SERVICES),
-  "app/variants": () => ({ variant: options.noVariant ? null : "cpu", detected: "cuda", variants: VARIANTS }),
   "app/action": () => null,
 };
 

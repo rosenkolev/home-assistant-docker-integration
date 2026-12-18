@@ -314,22 +314,12 @@ def async_register_services(hass: HomeAssistant) -> None:
                 call.data["services"],
                 runtime.docker.data,
                 call.data.get("values"),
+                variants=call.data.get("variants"),
+                allow_host_access=call.data["allow_host_access"],
+                allowed_access=call.data.get("allowed_access"),
             )
         )
         await runtime.docker.async_refresh()
-
-    async def set_variant(call: ServiceCall) -> None:
-        runtime = writable_runtime()
-        app = get_app(runtime, call.data[ATTR_APP])
-        await _call_update(
-            hass,
-            app,
-            runtime.manager.async_set_variant(
-                app, call.data["variant"], runtime.docker.data
-            ),
-        )
-        await runtime.docker.async_refresh()
-        await runtime.updates.async_check_now()
 
     async def run_job(call: ServiceCall) -> ServiceResponse:
         runtime = writable_runtime()
@@ -399,7 +389,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                     allow_host_access=call.data["allow_host_access"],
                     allowed_access=call.data.get("allowed_access"),
                     services=call.data.get("services"),
-                    variant=call.data.get("variant"),
+                    variants=call.data.get("variants"),
                     schedules=call.data.get("schedules"),
                     ignore_requirements=call.data["ignore_requirements"],
                 )
@@ -531,15 +521,11 @@ def async_register_services(hass: HomeAssistant) -> None:
             set_services,
             {
                 vol.Required(ATTR_APP): cv.string,
-                vol.Required("services"): {cv.string: cv.boolean},
+                vol.Optional("services", default={}): {cv.string: cv.boolean},
+                vol.Optional("variants"): {cv.string: cv.string},
                 vol.Optional("values"): {cv.string: cv.string},
-            },
-        ),
-        "set_variant": (
-            set_variant,
-            {
-                vol.Required(ATTR_APP): cv.string,
-                vol.Required("variant"): cv.string,
+                vol.Optional("allow_host_access", default=False): cv.boolean,
+                vol.Optional("allowed_access"): vol.All(cv.ensure_list, [cv.string]),
             },
         ),
         "run_job": (
@@ -579,7 +565,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("allow_host_access", default=False): cv.boolean,
                 vol.Optional("allowed_access"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("services"): {cv.string: cv.boolean},
-                vol.Optional("variant"): cv.string,
+                vol.Optional("variants"): {cv.string: cv.string},
                 vol.Optional("schedules"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("ignore_requirements", default=False): cv.boolean,
             },
