@@ -1474,7 +1474,7 @@ class AppManager:
             latest = installed
             # an app without a version was recorded with its package number as one
             version = store.get("version")
-            if version == store.get("package_version"):
+            if version == store.get("package_version") and str(version).isdigit():
                 version = None
 
             if store_app and store_app.is_newer_than(

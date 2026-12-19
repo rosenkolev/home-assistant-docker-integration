@@ -417,6 +417,20 @@ async def test__docker_events_should_refresh_and_fire(hass, entry, docker):
     assert [e.data["action"] for e in fired] == ["die"]
 
 
+async def test__events_in_a_row_should_show_the_last_state_soon(hass, entry, docker):
+    coordinator = entry.runtime_data.docker
+    key, container = next(iter(coordinator.data.containers.items()))
+    event = {"Action": "die", "Actor": {"ID": container.id, "Attributes": {}}}
+    # the second event comes right after the refresh for the first one
+    coordinator._handle_event(event)
+    await hass.async_block_till_done()
+    await docker.async_container_action(container.id, "stop")
+    coordinator._handle_event(event)
+    await asyncio.sleep(1.5)
+    await hass.async_block_till_done()
+    assert coordinator.data.containers[key].state == "exited"
+
+
 async def test__repository_flow_should_check_the_repository(hass, entry):
     flows = hass.config_entries.subentries
     result = await flows.async_init(

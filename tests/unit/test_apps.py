@@ -252,6 +252,16 @@ async def test__store_update_lists_the_services_whose_image_changes(setup):
     store_app.version, store_app.package_version = "v2.2.0", "4"
     assert (await check()).latest_version == "v2.2.0"
 
+    # installed before the store had revisions (recorded with the version as its
+    # package number): the first revision of that version is no update
+    manager.get("immich").store.update(
+        version="v2.2.0", package_version="v2.2.0", content_hash="old", revision=False
+    )
+    store_app.content_hash, store_app.package_version = "new", "1"
+    assert not (await check()).has_update
+    store_app.package_version = "2"
+    assert (await check()).latest_version == "v2.2.0 (package 2)"
+
 
 async def test__store_services_are_compared_as_the_app_runs_them(setup, monkeypatch):
     manager, _, data = setup

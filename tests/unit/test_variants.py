@@ -1,6 +1,6 @@
 """Variants of a service: one for the host's chip or GPU runs in its place."""
 
-# cspell:words rknn rknpu rockchip
+# cspell:words kcore radxa rknn rknpu rockchip
 
 from pathlib import Path
 

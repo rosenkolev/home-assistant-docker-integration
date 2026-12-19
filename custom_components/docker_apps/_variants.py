@@ -7,7 +7,7 @@ hardware is read on the Docker host: its architecture and runtimes from Docker,
 the board from the device tree, GPUs from /sys/class/drm and devices from /dev.
 """
 
-# cspell:words rknpu rockchip
+# cspell:words acpi asound kcore powercap rknpu rockchip
 
 from __future__ import annotations
 

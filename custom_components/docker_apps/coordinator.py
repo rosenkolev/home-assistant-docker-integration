@@ -1,5 +1,7 @@
 """Coordinators: Docker state (events + reconcile), stats, disk usage and updates."""
 
+# cspell:words debouncer
+
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +15,7 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from ._docker_client import DockerClient, DockerError, container_key, inspect_details
@@ -26,6 +29,9 @@ if TYPE_CHECKING:
     from .schedules import Schedules
 
 RECONCILE_INTERVAL = timedelta(seconds=60)
+# between refreshes for Docker events; Home Assistant's own 10 s would show a
+# container as running long after it stopped
+EVENT_REFRESH_COOLDOWN = 1
 STATS_INTERVAL = timedelta(seconds=30)
 DISK_INTERVAL = timedelta(hours=1)
 FORWARDED_EVENTS = {
@@ -82,6 +88,9 @@ class DockerCoordinator(DataUpdateCoordinator[DockerData]):
             config_entry=entry,
             name=f"{DOMAIN}_docker",
             update_interval=RECONCILE_INTERVAL,
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=EVENT_REFRESH_COOLDOWN, immediate=True
+            ),
         )
         self.client = client
         # container id -> inspect details; dropped when an event touches the container
