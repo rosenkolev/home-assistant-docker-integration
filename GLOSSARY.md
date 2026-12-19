@@ -93,8 +93,8 @@ Moving an **App** to a new version: all its tracked **Services** change together
 _Avoid_: package update
 
 **Variant**:
-A build of an image for a CPU or GPU, shown as a tag suffix (`-rockchip`, `-rknn`). The integration picks it from the host hardware unless the user sets one. An **App update** keeps the variant.
-_Avoid_: flavor, edition
+A **Service** that runs in place of another one on a host with some chip or GPU. The two count as one service: only one of them runs, under one name. The host hardware decides on install unless the user chooses; an **App update** keeps the variant.
+_Avoid_: flavor, edition, image variant
 
 **Upstream compose**:
 The compose file the app's own project publishes for each release, used to see what a new version needs.

@@ -1,9 +1,9 @@
 """The `x-docker-apps` definition of an app, read from its compose file.
 
 Top level: app info (for apps that are not from another store), the apps, ports
-and devices it requires, MQTT, the HTTP poll, the entities and the image
-variants. Per service: description, `optional`, `enabled` and `job` (a service
-that runs on a schedule). Every store parser and every installed app ends up with
+and devices it requires, MQTT, the HTTP poll and the entities. Per service:
+description, `optional`, `enabled`, `job` (a service that runs on a schedule) and
+`variant` (a service that runs in place of another one on some hardware). Every store parser and every installed app ends up with
 an `AppDefinition`; a part that is wrong is left out with a problem, the rest
 stays usable.
 """
@@ -21,6 +21,8 @@ import voluptuous as vol
 from ._i18n import english, pick_translation, translations
 
 KEY = "x-docker-apps"
+# a compose profile nobody turns on: a service turned off by the user
+OFF_PROFILE = "off"
 PLATFORMS = ("sensor", "binary_sensor", "button", "number", "switch")
 CONDITIONS = {"started": "service_started", "healthy": "service_healthy"}
 MQTT_DEFAULTS = {
@@ -360,7 +362,7 @@ _SERVICE = vol.Schema(
         vol.Optional("optional", default=False): bool,
         vol.Optional("enabled", default=True): bool,
     },
-    extra=vol.ALLOW_EXTRA,  # keys of other features (job) are checked on their own
+    extra=vol.ALLOW_EXTRA,  # job and variant are checked on their own
 )
 # hardware a variant is for: chip:rockchip, gpu:nvidia, gpu:amd, gpu:intel,
 # arch:arm64, arch:amd64
@@ -379,21 +381,13 @@ def _when(value: Any) -> list[str]:
     return result
 
 
-def _tag_template(value: Any) -> str:
-    text = str(value).strip()
-    if "{tag}" not in text or not re.fullmatch(r"[\w.{}-]+", text):
-        raise vol.Invalid(f"'{value}' is not a tag template like {{tag}}-rockchip")
-
-    return text
-
-
+# the service the others are variants of
+DEFAULT_VARIANT = "default"
 _VARIANT = vol.Schema(
     {
+        vol.Required("of"): vol.All(vol.Coerce(str), vol.Length(min=1)),
         vol.Required("name"): vol.All(vol.Coerce(str), vol.Match(r"^[a-z0-9_-]+$")),
-        vol.Optional("tag", default="{tag}"): _tag_template,
-        vol.Optional("when", default=[]): _when,
-        vol.Optional("services"): vol.All(vol.Coerce(list), [vol.Coerce(str)]),
-        vol.Optional("description"): vol.Any(str, dict),
+        vol.Required("when"): vol.All(_when, vol.Length(min=1)),
     }
 )
 
@@ -477,19 +471,13 @@ class JobDefinition:
 
 
 @dataclass
-class Variant:
-    """An image build for some hardware: its tag is `tag` with {tag} the tag of
-    the compose file."""
+class ServiceVariant:
+    """This service runs in place of the service `of`, on a host that has any of
+    `when`."""
 
+    of: str
     name: str
-    tag: str = "{tag}"
-    when: list[str] = field(default_factory=list)  # any of them; empty: default
-    services: list[str] | None = None  # None: every service
-    description: str = ""
-
-    def info(self) -> dict:
-        """For the panel."""
-        return {"name": self.name, "when": self.when, "description": self.description}
+    when: list[str]
 
 
 @dataclass
@@ -502,6 +490,7 @@ class ServiceDefinition:
     # by the user)
     profiles: bool = False
     job: JobDefinition | None = None
+    variant: ServiceVariant | None = None  # runs in place of another service
 
     def text(self, language: str | None = None) -> str:
         """The description in a Home Assistant language, else in English."""
@@ -516,9 +505,6 @@ class AppDefinition:
     mqtt: dict[str, str] | None = None
     http: HttpDefinition | None = None
     entities: dict[str, EntityDefinition] = field(default_factory=dict)
-    variants: list[Variant] = field(default_factory=list)
-    # the variant the user or the hardware chose (kept in the override)
-    variant: str | None = None
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -528,6 +514,18 @@ class AppDefinition:
             for name, service in self.services.items()
             if service.job is not None
         }
+
+    @property
+    def groups(self) -> dict[str, dict[str, str]]:
+        """The services that have variants, each with the services of which only one
+        runs, by the name of the variant: {ml: {default: ml, rockchip: ml-rknn}}."""
+        result: dict[str, dict[str, str]] = {}
+        for name, service in self.services.items():
+            if variant := service.variant:
+                group = result.setdefault(variant.of, {DEFAULT_VARIANT: variant.of})
+                group[variant.name] = name
+
+        return result
 
     def ports(self) -> set[int]:
         """The ports its entities call, other than the app's web port."""
@@ -591,6 +589,55 @@ def _job(
     )
 
 
+def _read_variants(definition: AppDefinition, specs: dict) -> None:
+    """The `variant` of each service. A service with one is off until it is chosen,
+    also when its `variant` is wrong: it would run next to the service it replaces."""
+    main = str(definition.info.get("main") or "")
+    if main not in definition.services:
+        main = next(iter(definition.services), "")
+
+    wanted = {
+        str(name): own["variant"]
+        for name, spec in specs.items()
+        if isinstance(spec, dict)
+        and isinstance(own := spec.get(KEY), dict)
+        and own.get("variant") is not None
+    }
+    for name, value in wanted.items():
+        service = definition.services[name]
+        service.optional, service.enabled = True, False
+        where = f"services.{name}.variant"
+        try:
+            variant = ServiceVariant(**_VARIANT(value))
+        except vol.Invalid as err:
+            definition.problems.append(_error(where, err))
+            continue
+
+        taken = definition.groups.get(variant.of, {DEFAULT_VARIANT: ""})
+        if variant.of not in definition.services or variant.of in wanted:
+            problem = f"of: {variant.of} is not a service that can have variants"
+        elif main in (name, variant.of):
+            problem = f"the main service ({main}) can't have variants"
+        elif variant.name in taken:
+            problem = f"the name {variant.name} is taken"
+        else:
+            service.variant = variant
+            continue
+
+        definition.problems.append(f"{where}: {problem}")
+
+    for base in definition.groups:
+        # off because a variant runs in its place, not because the user may turn it off
+        spec = specs.get(base)
+        if isinstance(spec, dict) and spec.get("profiles") in (
+            [OFF_PROFILE],
+            [False],  # `off` without quotes
+        ):
+            own = spec.get(KEY)
+            flag = own.get("optional") if isinstance(own, dict) else False
+            definition.services[base].optional = flag is True
+
+
 def parse_definition(compose: Any) -> AppDefinition:
     """The definition of a compose file (a parsed dict); never raises."""
     definition = AppDefinition()
@@ -602,7 +649,7 @@ def parse_definition(compose: Any) -> AppDefinition:
     definition.info = {
         k: v
         for k, v in top.items()
-        if k not in ("requires", "mqtt", "http", "entities", "variants", "variant")
+        if k not in ("requires", "mqtt", "http", "entities")
     }
 
     services = compose.get("services")
@@ -632,30 +679,7 @@ def parse_definition(compose: Any) -> AppDefinition:
             job=_job(f"services.{name}", spec, service.get("job"), definition),
         )
 
-    variants = top.get("variants") or []
-    for index, item in enumerate(variants if isinstance(variants, list) else []):
-        try:
-            checked = _VARIANT(item)
-        except vol.Invalid as err:
-            definition.problems.append(_error(f"variants[{index}]", err))
-            continue
-
-        if any(v.name == checked["name"] for v in definition.variants):
-            definition.problems.append(f"variants[{index}]: the name is taken")
-            continue
-
-        definition.variants.append(
-            Variant(
-                name=checked["name"],
-                tag=checked["tag"],
-                when=checked["when"],
-                services=checked.get("services"),
-                description=english(checked.get("description")),
-            )
-        )
-
-    if isinstance(top.get("variant"), str) and top["variant"].strip():
-        definition.variant = top["variant"].strip()
+    _read_variants(definition, services if isinstance(services, dict) else {})
 
     requires = top.get("requires") or []
     for index, item in enumerate(

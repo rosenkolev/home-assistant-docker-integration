@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field, fields
 
 import yaml
 
+from ._compose import resolve_extends
 from ._definition import KEY as DEFINITION_KEY
 from ._definition import parse_definition
 from ._i18n import english as _localized
@@ -32,7 +33,7 @@ from ._i18n import other_languages as _other_languages
 from ._i18n import pick_translation
 from ._i18n import text as _text
 from ._models import split_image
-from ._variants import apply_variant
+from ._variants import variant_info
 from ._versions import parse_tag
 from ._yaml import safe_load
 
@@ -512,10 +513,13 @@ def render_casaos(
     return safe_load(text)
 
 
-def service_notes(compose: str | None, language: str | None = None) -> list[dict]:
+def service_notes(
+    compose: str | None, language: str | None = None, facts: set[str] | None = None
+) -> list[dict]:
     """Each service with its image and the notes a store gives for it: a
     description (`x-docker-apps`), and what its variables, ports and folders are
-    for (CasaOS `x-casaos`). Installs drop these keys, so they come from the store."""
+    for (CasaOS `x-casaos`). Installs drop these keys, so they come from the store.
+    The variants of a service are listed with it; `facts` is the host's hardware."""
     try:
         data = safe_load(compose or "") or {}
     except yaml.YAMLError:
@@ -525,11 +529,20 @@ def service_notes(compose: str | None, language: str | None = None) -> list[dict
     if not isinstance(services, dict):
         return []
 
-    definition = parse_definition(data).services
+    definition = parse_definition(data)
+    groups = definition.groups
+    images = {
+        str(name): _text(spec.get("image"))
+        for name, spec in services.items()
+        if isinstance(spec, dict)
+    }
     result = []
     for name, spec in services.items():
         spec = spec if isinstance(spec, dict) else {}
-        own = definition[str(name)]
+        own = definition.services[str(name)]
+        if own.variant:
+            continue
+
         casaos = spec.get("x-casaos")
         casaos = casaos if isinstance(casaos, dict) else {}
         notes = {}
@@ -551,6 +564,11 @@ def service_notes(compose: str | None, language: str | None = None) -> list[dict
                 "optional": own.optional,
                 "enabled": own.enabled,
                 **notes,
+                **(
+                    variant_info(definition, str(name), images, facts, language)
+                    if name in groups
+                    else {}
+                ),
             }
         )
 
@@ -887,6 +905,12 @@ def parse_docker_apps_compose(
     """A compose file whose `x-docker-apps` holds the app info (a title). The app
     id is `id`, else the compose name, else the folder of the file."""
     data = safe_load(text) or {}
+    compose = text
+    if isinstance(data, dict) and (merged := resolve_extends(data)) is not data:
+        # the rest reads each service as it is written
+        data = merged
+        compose = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
     info = _info(data)
     services = data.get("services") if isinstance(data, dict) else None
     if not _localized(info.get("title")) or not isinstance(services, dict):
@@ -946,7 +970,7 @@ def parse_docker_apps_compose(
         web_target=web_target,
         web_scheme=web_scheme,
         variables=_variables(info.get("variables")),
-        compose=text,
+        compose=compose,
     )
     app.translations = _app_translations(
         app,
@@ -1172,23 +1196,18 @@ def render_app(
     defaults: dict[str, str],
     rename_containers: bool = True,
     own_data_folder: bool = True,
-    variant: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Return (compose text, env values) for an install or package update.
 
     `rename_containers` is off for package updates of apps installed before fixed
     container names were renamed, so their containers keep their names;
     `own_data_folder` likewise for CasaOS apps installed before their named data
-    folder was their own (see render_casaos). `variant` gives the services the
-    images of that variant (x-docker-apps.variants).
+    folder was their own (see render_casaos).
     """
     data, store_env = PARSERS[app.kind].render(
         app, project, data_dir, data_root, values, own_data_folder
     )
     env = {**defaults, **store_env}
-    if variant:
-        apply_variant(data, parse_definition(data).variants, variant)
-
     if rename_containers and project not in (app.app_id, safe_id(app.name)):
         _rename_containers(data, app.app_id, project)
 

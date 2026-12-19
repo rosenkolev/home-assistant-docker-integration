@@ -369,9 +369,21 @@
           "name": "Services",
           "description": "Service names with true (on) or false (off), for example db: false."
         },
+        "variants": {
+          "name": "Variants",
+          "description": "Variants to run, by service, for example ml: rockchip. Default: the one that runs, or the one for this host when the service is turned on."
+        },
         "values": {
           "name": "Values",
           "description": "Values of the variables of services turned on, for apps from an app store."
+        },
+        "allow_host_access": {
+          "name": "Allow host access",
+          "description": "Allow the access to the host that a variant adds. Without it, such a variant is refused with the list of what it asks for."
+        },
+        "allowed_access": {
+          "name": "Access shown",
+          "description": "The access the variant was shown with. When it asks for more, it is refused."
         }
       }
     },
@@ -431,9 +443,9 @@
           "name": "Optional services",
           "description": "Optional services to turn on (true) or off (false). Others get the app's default."
         },
-        "variant": {
-          "name": "Variant",
-          "description": "Image variant. Default: the one for this host."
+        "variants": {
+          "name": "Variants",
+          "description": "Variants to run, by service, for example ml: rockchip. Default: the one for this host."
         },
         "schedules": {
           "name": "Schedules",
@@ -452,20 +464,6 @@
         "remove_data": {
           "name": "Remove data",
           "description": "Also delete the app and data folders (store apps only)."
-        }
-      }
-    },
-    "set_variant": {
-      "name": "Set the image variant",
-      "description": "Run another build of an app's image, such as the one for a Rockchip chip or an NVIDIA GPU. Updates keep it.",
-      "fields": {
-        "app": {
-          "name": "App",
-          "description": "App (compose project) name."
-        },
-        "variant": {
-          "name": "Variant",
-          "description": "Name of one of the app's variants (x-docker-apps.variants)."
         }
       }
     },

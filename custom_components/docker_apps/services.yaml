@@ -144,22 +144,21 @@ set_services:
       selector:
         text:
     services:
-      required: true
+      selector:
+        object:
+    variants:
       selector:
         object:
     values:
       selector:
         object:
-set_variant:
-  fields:
-    app:
-      required: true
+    allow_host_access:
+      selector:
+        boolean:
+    allowed_access:
       selector:
         text:
-    variant:
-      required: true
-      selector:
-        text:
+          multiple: true
 run_job:
   fields:
     app:
@@ -234,9 +233,9 @@ install:
     services:
       selector:
         object:
-    variant:
+    variants:
       selector:
-        text:
+        object:
     schedules:
       selector:
         text:

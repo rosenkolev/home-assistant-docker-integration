@@ -1,5 +1,5 @@
 <!-- cspell:words tecnativa -->
-# Docker Apps for Home Assistant
+# Docker Apps + Monitoring for Home Assistant
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
 [![Release](https://img.shields.io/github/release/rosenkolev/home-assistant-docker-integration/all.svg)](https://github.com/rosenkolev/home-assistant-docker-integration/releases)
@@ -9,10 +9,13 @@
 
 Manage your Docker apps from Home Assistant, like the Apps page of Home Assistant OS or a NAS app store. Made for **Home Assistant Container** installs.
 
+**Only want monitoring?** Turn on **Read-only** during setup: you see the status, CPU, memory and logs of all your containers, and Docker Apps can't start, stop or change them.
+
 ![Apps panel](./images/apps.jpg)
 
 ## Features
 
+* **Monitoring:** sensors for the status, CPU and memory of each app, live logs, and events for automations, for example when a container becomes unhealthy. Works for all your containers, also ones without a compose file. [Read-only mode](./docs/REFERENCE.md#configuration) gives you only this.
 * **Apps panel:** every app (compose project) with status, health, CPU, memory and uptime. Start, stop, restart, open and remove apps.
 * **Logs on demand:** live logs per container, only while you look at them.
 * **Updates:** in **Settings > Updates** or the panel, with the app's release notes. A multi-container app (Immich, ...) is updated as **one package**: its compose files and `.env` are backed up, new images are pulled, and only changed containers are recreated. If they aren't healthy within 5 minutes, the backup is restored. Your `compose.override.yaml` and settings stay. Databases are not updated by surprise.
@@ -75,4 +78,5 @@ Manual: copy `custom_components/docker_apps` into your `config/custom_components
 ## More
 
 * [Reference](./docs/REFERENCE.md): configuration, entities, update rules, app stores, card options, actions and events.
-* [Create your own app repository](./docs/create-a-repository.md): publish your apps as a Docker Apps store.* [Contributing](./CONTRIBUTING.md)
+* [Create your own app repository](./docs/create-a-repository.md): publish your apps as a Docker Apps store.
+* [Contributing](./CONTRIBUTING.md)

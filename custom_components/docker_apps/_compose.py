@@ -146,9 +146,12 @@ IGNORED_KEYS = frozenset(
     ]
 )
 
+# $$, the start of ${...} and $NAME; or the end of a ${...}
 _VAR = re.compile(
-    r"\$(?:(?P<escaped>\$)|\{(?P<braced>[^}]+)\}|(?P<named>[A-Za-z_][A-Za-z0-9_]*))"
+    r"\$(?:(?P<escaped>\$)|(?P<open>\{)|(?P<named>[A-Za-z_][A-Za-z0-9_]*))|\}"
 )
+# variables inside the default of another one: more is no real compose file
+MAX_NESTED = 20
 # inside ${...}: a name, then an optional operator (:- - :? ? :+ +) and its argument
 _BRACED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])(.*))?", re.DOTALL)
 _DURATION = re.compile(r"(\d+(?:\.\d+)?)(ns|us|ms|s|m|h)")
@@ -196,8 +199,23 @@ def parse_env_file(text: str) -> dict[str, str]:
     return values
 
 
-def interpolate(value, env: dict[str, str]):
-    """Replace ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?err} and $VAR."""
+def _braced_ends(text: str) -> dict[int, int]:
+    """Where each ${...} ends: {position of its $: position of its }}. A default can
+    hold other variables, so the first } is not always the one."""
+    ends: dict[int, int] = {}
+    open_: list[int] = []
+    for match in _VAR.finditer(text):
+        if match["open"]:
+            open_.append(match.start())
+        elif match[0] == "}" and open_:
+            ends[open_.pop()] = match.start()
+
+    return ends
+
+
+def interpolate(value, env: dict[str, str], nested: int = 0):
+    """Replace ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?err} and $VAR; the
+    default and the error can hold variables too."""
     if isinstance(value, dict):
         return {k: interpolate(v, env) for k, v in value.items()}
 
@@ -207,16 +225,13 @@ def interpolate(value, env: dict[str, str]):
     if not isinstance(value, str) or "$" not in value:
         return value
 
-    def replace(match: re.Match) -> str:
-        if match["escaped"]:
-            return "$"
+    if nested > MAX_NESTED:
+        raise ComposeError("too many variables inside each other")
 
-        if match["named"]:
-            return env.get(match["named"], "")
-
-        parsed = _BRACED.fullmatch(match["braced"])
+    def braced(text: str) -> str:
+        parsed = _BRACED.fullmatch(text)
         if parsed is None:
-            return env.get(match["braced"], "")
+            return env.get(text, "")
 
         name, op, arg = parsed.groups()
         current = env.get(name)
@@ -225,17 +240,42 @@ def interpolate(value, env: dict[str, str]):
 
         unset = current is None or (op.startswith(":") and current == "")
         if op.endswith("-"):
-            return interpolate(arg, env) if unset else current
+            return interpolate(arg, env, nested + 1) if unset else current
 
         if op.endswith("?"):
             if unset:
-                raise ComposeError(f"variable {name} is required: {arg}")
+                reason = interpolate(arg, env, nested + 1)
+                raise ComposeError(f"variable {name} is required: {reason}")
 
             return current
 
-        return "" if unset else interpolate(arg, env)
+        return "" if unset else interpolate(arg, env, nested + 1)
 
-    return _VAR.sub(replace, value)
+    ends = _braced_ends(value)
+    result = []
+    done = 0  # the text before it is in the result
+    for match in _VAR.finditer(value):
+        start, end = match.span()
+        if start < done:
+            continue  # inside the variable before it
+
+        if match["open"]:
+            close = ends.get(start, end)
+            if close == end:
+                continue  # empty, or without an end: no variable
+
+            text, end = braced(value[end:close]), close + 1
+        elif match["escaped"]:
+            text = "$"
+        elif match["named"]:
+            text = env.get(match["named"], "")
+        else:
+            continue  # a } of its own
+
+        result += [value[done:start], text]
+        done = end
+
+    return "".join([*result, value[done:]])
 
 
 class Override:
@@ -418,19 +458,12 @@ def load_model(
         if "include" in loaded:
             raise ComposeError(f"'include' is not supported ({name})")
 
-        data = merge(data, loaded)
+        # each file on its own, as docker compose does: a service must not take over
+        # what another file (the override) says about the service it extends
+        data = merge(data, _extended(loaded, data, working_dir, read_file))
 
     data = untag(data)
-
-    defined = data.get("services") or {}
-    extended: dict[str, dict] = {}
-    data["services"] = {
-        name: _extend(
-            name, defined, working_dir, read_file, extended, ((id(defined), name),)
-        )
-        for name in defined
-    }
-
+    data.setdefault("services", {})
     data = interpolate(data, env)
     definition = parse_definition(data)
     project = data.get("name") or project
@@ -449,6 +482,7 @@ def load_model(
 
         services[name] = service
 
+    _use_variants(services, inactive, definition)
     model = ComposeModel(
         project=project,
         working_dir=working_dir,
@@ -515,6 +549,86 @@ def _extend(
 
     parent = _extend(base, source, base_directory, read_file, files, (*chain, key))
     return merge(parent, service)
+
+
+def _extended(
+    loaded: dict,
+    earlier: dict,
+    directory: str,
+    read_file: Callable[[str], str | None] | None,
+) -> dict:
+    """A compose file with the `extends` of its services merged in."""
+    services = loaded.get("services")
+    if not isinstance(services, dict) or not any(
+        isinstance(s, dict) and s.get("extends") for s in services.values()
+    ):
+        return loaded
+
+    # the override may extend a service of the file before it
+    defined = {**(earlier.get("services") or {}), **services}
+    files: dict[str, dict] = {}
+    return {
+        **loaded,
+        "services": {
+            name: _extend(
+                name, defined, directory, read_file, files, ((id(defined), name),)
+            )
+            for name in services
+        },
+    }
+
+
+def resolve_extends(data: dict) -> dict:
+    """The compose file of a package with the `extends` within it merged in; one
+    that names another file, or that can't be merged, is left as it is."""
+    services = data.get("services")
+    for spec in (services if isinstance(services, dict) else {}).values():
+        extends = spec.get("extends") if isinstance(spec, dict) else None
+        if isinstance(extends, dict) and extends.get("file"):
+            return data
+
+    try:
+        return _extended(data, {}, "", None)
+    except ComposeError:
+        return data  # refused with its reason when it is installed
+
+
+def _use_variants(
+    services: dict[str, dict], inactive: dict[str, dict], definition: AppDefinition
+) -> None:
+    """A variant takes the place of the service it is for: the others wait for it
+    and reach it by that service's name."""
+    for base, group in definition.groups.items():
+        member = next((s for s in group.values() if s != base and s in services), None)
+        if member is None or base not in inactive:
+            continue
+
+        for spec in services.values():
+            needed = spec.get("depends_on")
+            if not needed or base not in needed or member in needed:
+                continue
+
+            spec["depends_on"] = (
+                [member if n == base else n for n in needed]
+                if isinstance(needed, list)
+                else {(member if n == base else n): v for n, v in needed.items()}
+            )
+
+        spec = services[member]
+        if spec.get("network_mode"):
+            continue
+
+        networks = spec.get("networks") or ["default"]
+        if isinstance(networks, list):
+            networks = dict.fromkeys(networks)
+
+        spec["networks"] = {
+            name: {
+                **(own or {}),
+                "aliases": list(dict.fromkeys([*(own or {}).get("aliases", []), base])),
+            }
+            for name, own in networks.items()
+        }
 
 
 def _read_env_files(model: ComposeModel, service: dict, read_file) -> dict[str, str]:
@@ -1528,6 +1642,29 @@ class ComposeEngine:
         for raw in existing:
             by_service.setdefault(raw["Labels"].get(LABEL_SERVICE), []).append(raw)
 
+        orphans = remove_orphans and services is None
+        # a variant takes the place of the one that ran: {service: its containers}
+        replaced = {
+            member: [
+                raw
+                for other in group.values()
+                if other not in model.services
+                for raw in by_service.get(other, [])
+            ]
+            for group in model.definition.groups.values()
+            for member in group.values()
+            if member in model.services
+        }
+        # and a service of the same container name that is gone takes its with it
+        names = {f"/{container_name(model, name)}": name for name in order}
+        for service, containers in by_service.items():
+            if service in model.services or service in model.inactive:
+                continue
+
+            for raw in containers:
+                if orphans and (name := names.get(raw["Names"][0])):
+                    replaced.setdefault(name, []).append(raw)
+
         running: dict[str, str] = {}
         for index, name in enumerate(order):
             if progress:
@@ -1561,12 +1698,17 @@ class ComposeEngine:
                 started,
                 kept,
                 start=not (create_only and name in create_only),
+                replaced=replaced.get(name),
             )
 
-        if remove_orphans and services is None:
+        if orphans:
+            gone = {raw["Id"] for containers in replaced.values() for raw in containers}
             for service, containers in by_service.items():
                 if service not in model.services and service not in model.inactive:
                     for raw in containers:
+                        if raw["Id"] in gone:
+                            continue
+
                         _LOGGER.info("Removing orphan container %s", raw["Names"][0])
                         await self.async_remove(raw["Id"])
 
@@ -1580,7 +1722,11 @@ class ComposeEngine:
         started: list[str] | None = None,
         kept: dict[str, str] | None = None,
         start: bool = True,
+        replaced: list[dict] | None = None,
     ) -> str:
+        """Bring one service up. The containers of `replaced` (another variant of the
+        service) make place for it: they can have the same name and ports. They come
+        back when it doesn't start."""
         config = build_container_config(model, name, running)
         image = await self._async_image(config["Image"])
         image_id = image["Id"]
@@ -1606,7 +1752,7 @@ class ComposeEngine:
                 old.append(raw)
 
         if keep is not None:
-            for raw in old:
+            for raw in [*old, *(replaced or [])]:
                 await self.async_remove(raw["Id"])
 
             if start and keep.get("State") != "running":
@@ -1622,22 +1768,76 @@ class ComposeEngine:
         )
         # create before removing the old container: a config that Docker refuses
         # leaves the running app as it is
-        replacing = bool(old)
+        replacing = bool(old or replaced)
         container_id = await self.client.async_container_create(
             temporary if replacing else target, config
         )
+        aside: list[dict] = []
+        try:
+            for raw in replaced or []:
+                aside.append(raw)
+                await self._set_aside(raw)
+
+            await self._put_in_place(
+                model, name, container_id, old, kept, target if replacing else None
+            )
+            if start:
+                await self.client.async_container_action(container_id, "start")
+        except DockerError:
+            if aside:
+                await self._bring_back(container_id, aside)
+
+            raise
+
+        for raw in aside:
+            await self.async_remove(raw["Id"])
+
+        if start and started is not None:
+            started.append(name)
+
+        return container_id
+
+    async def _set_aside(self, raw: dict) -> None:
+        await self.async_stop(raw["Id"])
+        name = raw["Names"][0].lstrip("/")
+        if not name.endswith(OLD_SUFFIX):
+            await self.client.async_container_rename(raw["Id"], f"{name}{OLD_SUFFIX}")
+
+    async def _bring_back(self, container_id: str, aside: list[dict]) -> None:
+        """Remove the new container, and start the ones it was to replace."""
+        try:
+            await self.async_remove(container_id)
+            for raw in aside:
+                name = raw["Names"][0].lstrip("/").removesuffix(OLD_SUFFIX)
+                await self.client.async_container_rename(raw["Id"], name)
+                if raw.get("State") == "running":
+                    await self.client.async_container_action(raw["Id"], "start")
+        except DockerError as err:
+            _LOGGER.error("The container that ran before can't be put back: %s", err)
+
+    async def _put_in_place(
+        self,
+        model: ComposeModel,
+        name: str,
+        container_id: str,
+        old: list[dict],
+        kept: dict[str, str] | None,
+        target: str | None,
+    ) -> None:
+        """Remove the old containers of a service, give the new one its name
+        (`target`, when it was made with another one) and its other networks."""
         if kept is not None and old:
             # stopped and set aside, to be started again if the new one fails
             await self.async_stop(old[0]["Id"])
             await self.client.async_container_rename(
-                old[0]["Id"], f"{target}{OLD_SUFFIX}"
+                old[0]["Id"], f"{container_name(model, name)}{OLD_SUFFIX}"
             )
             kept[name] = old.pop(0)["Id"]
 
         for raw in old:
             await self.async_remove(raw["Id"])
 
-        if replacing:
+        if target:
             await self.client.async_container_rename(container_id, target)
 
         networks = service_networks(model, model.services[name])
@@ -1647,15 +1847,6 @@ class ComposeEngine:
                 dict.fromkeys([name, *endpoint.get("Aliases", [])])
             )
             await self.client.async_network_connect(extra, container_id, endpoint)
-
-        if not start:
-            return container_id
-
-        await self.client.async_container_action(container_id, "start")
-        if started is not None:
-            started.append(name)
-
-        return container_id
 
     async def async_stop(self, container_id: str) -> None:
         """Stop gracefully (honors the stop timeout); a stopped one is fine."""

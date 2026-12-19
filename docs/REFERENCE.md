@@ -61,7 +61,7 @@ An app is managed while **Check for updates** is on in its **Settings…**:
 For a managed app:
 
 * **Same kind of tag:** `v2.1.0` moves to `v2.2.0`, never to `latest` or a release candidate. Floating tags such as `latest` are checked by image digest.
-* **Same variant:** an image built for a CPU or GPU keeps its tag suffix: `v2.1.0-rknn` moves to `v2.2.0-rknn`. An app that lists its [variants](#image-variants) keeps the one chosen.
+* **Same variant:** an image built for a CPU or GPU keeps its tag suffix: `v2.1.0-rknn` moves to `v2.2.0-rknn`. A service with [variants](#variants-of-a-service) keeps the one that runs.
 * **Apps that require it:** the running apps that require the app (`requires`) are stopped before its update and started again after it, also when the update failed and was rolled back. The update dialog names them.
 * **One app update:** all tracked services of the app move together. When the version comes from `.env` (`image: immich-server:${IMMICH_VERSION}`), the `.env` value changes; otherwise only the `image:` line changes, so comments and layout stay.
 * **Untracked images:** databases (postgres, mysql, mariadb, mongo, ...) and caches (redis, valkey, memcached, ...) are not updated with the app. Change the list in the integration options, or use the **Track** toggle per service in the panel. Untracked services still show when a newer version exists, and can be updated alone.
@@ -109,8 +109,7 @@ The app menu in the panel has dialogs for apps with a `compose.override.yaml` (e
 
 Saving writes only your changes to `compose.override.yaml` and recreates the changed containers. If the new containers can't be created, the file is put back and the app keeps running as before.
 
-* **Settings:** check for updates, show the app in the app launcher, and turn its optional services on or off (see below), saved together. The other services are listed for information. **Save** works only while something is changed, as in the other dialogs of the app menu. A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first. Turning on a service of a store app asks for the variables of that service.
-* **Image variant:** for an app with [variants](#image-variants): run another build of its image. The new tags are written to the compose files as an update (backed up, rolled back when the app doesn't come up), the choice to `compose.override.yaml`.
+* **Settings:** check for updates, show the app in the app launcher, and turn its optional services on or off (see below), saved together. The other services are listed for information. **Save** works only while something is changed, as in the other dialogs of the app menu. A service turned off is removed; its data stays for when it is on again. Turning off a service that another one needs asks first. Turning on a service of a store app asks for the variables of that service. A service with [variants](#variants-of-a-service) has a list to choose another one.
 
 ## The x-docker-apps block
 
@@ -147,13 +146,6 @@ x-docker-apps:
       required: true         # false: used when installed, else the app starts without it
     - port: 192.168.0.10:1883  # must answer before the app starts
     - device: /dev/cec1      # must exist on the host (default timeout 1m)
-
-  variants:                  # builds of the image for some hardware, see below
-    - name: rockchip
-      tag: "{tag}-rockchip"  # {tag}: the tag in the compose file
-      when: chip:rockchip    # or a list: any of them
-      services: [speaker]    # default: every service
-    - name: default          # no `when`: for any host
 
   mqtt: true                 # the broker of the MQTT integration, see below
 
@@ -199,6 +191,10 @@ services:
       description: Holds the catalog.   # or one per language
       optional: true         # false (default): always on, no switch
       enabled: true          # false: off after install, can be turned on
+  db-arm:                    # runs in place of db on some hosts, see Variants of a service
+    image: postgres-arm:16
+    x-docker-apps:
+      variant: { of: db, name: arm, when: arch:arm64 }
   backup:
     image: backup:1
     restart: "no"            # a job runs and stops
@@ -236,15 +232,82 @@ Starting an app (its switch, the panel, an install, update or settings change) f
 * **Missing on install.** An install is refused before anything is pulled while a required app is not installed, a device is not there or a port doesn't answer. A port is not judged while a required app is stopped, as it can be the port of that app. **Install anyway** (or `ignore_requirements: true` in `docker_apps.install`) installs the app without what is missing; this is remembered, so each later start goes on without it while it is missing. Only a port is still waited for when a required app was started just before, as it can be the port of that app; the app starts also when the port stays silent. An app with `start: false` counts as missing while it is stopped. Installing again into the folder of an earlier install checks the list as its `compose.override.yaml` has it. The MQTT integration is shown in the list, but never blocks an install.
 * **Changing the list.** The panel only shows it, in **About…**. To change it, set `x-docker-apps: {requires: !override [...]}` in `compose.override.yaml`.
 
+### Use another app's database
+
+An app can use the database of another app instead of its own. You set it up by hand, and the app's package must allow it: its database is an [optional service](#the-x-docker-apps-block), the services that depend on it mark it `required: false`, and the database host, port, name, user and password are variables. Check also that the app supports the type and version of the other database, and the extensions it has: Immich, for example, needs its own PostgreSQL image.
+
+1. Create a database and a user for the app in the other database.
+2. Turn the app's own database off, in the install dialog or in **Settings…**.
+3. Set the app's connection variables to the other database, reached in one of the two ways below.
+
+Each app has its own Docker network, so the default port of a database is not reachable from other apps by itself.
+
+* **Over a shared network** (no published port): the app joins the network of the database app, and the database host is the name of the database container, such as `postgres-db-1`. Don't use the service name: when both apps have a service `db`, it is not clear which one answers. In the app's `compose.override.yaml`, here for a database app `postgres` and a service `app`:
+
+  ```yaml
+  x-docker-apps:
+    requires: !override        # replaces the package's list: repeat what it has
+      - app: postgres          # starts first
+        condition: healthy     # waits for its healthcheck, when it has one
+  services:
+    app:
+      networks: { default: {}, postgres: {} }
+  networks:
+    postgres: { name: postgres_default, external: true }
+  ```
+
+* **Over the host:** the database app publishes its port, and the database host is the IP address of the Docker host, or `host.docker.internal` when the service has `extra_hosts: ["host.docker.internal:host-gateway"]`. A published port is usually open to your whole network too.
+
+The data in the app's own database is not moved. An update of the database app affects every app that uses it; the ones that list it in `requires` are stopped meanwhile.
+
 ### MQTT
 
 With `mqtt: true` (or the variable names: `mqtt: {host: MQTT_HOST, port: MQTT_PORT, username: MQTT_USERNAME, password: MQTT_PASSWORD, service: speaker}`), the install writes the broker of the Home Assistant MQTT integration to `.env` and gives those variables to the service (the `main` one by default) in `compose.override.yaml`. A broker on `localhost` is reached at `host.docker.internal`: the service also gets `extra_hosts: [host.docker.internal:host-gateway]` (it replaces the package's own `extra_hosts` of that service). A broken `compose.override.yaml` stops an install or update before any change; fix it first. Without the MQTT integration the app is installed as it is. The app announces its entities itself (MQTT discovery); don't declare the same ones as `entities`.
 
 When the settings of the MQTT integration change (a new password, another broker), every app with `mqtt` gets the new values in its `.env` 10 seconds later, and the running ones are recreated with them. An app you wrote gets them only for the variables its `.env` already has.
 
-### Image variants
+### Variants of a service
 
-Some images come in builds for a chip or a GPU (Frigate: `-rockchip`, `-tensorrt`, `-rocm`). `variants` lists them in order; the first whose `when` the host has is installed, else the one without `when`, else the image as the compose file has it. The conditions:
+Some services need another image on a chip or a GPU, often with devices and settings of its own: Immich's machine learning has `-rknn`, `-cuda` and `-openvino` images. Such a variant is a service of its own in the compose file, whose `variant` says which service it runs in place of and on what hardware. The two count as one service with one name: only one of them runs.
+
+```yaml
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:v3.4.1
+    depends_on:
+      immich-machine-learning: { condition: service_started, required: false }
+
+  immich-machine-learning:           # the default variant
+    image: ghcr.io/immich-app/immich-machine-learning:v3.4.1
+    container_name: immich_machine_learning
+    volumes: ["model-cache:/cache"]
+    x-docker-apps:
+      optional: true                 # a switch for the service, whichever variant runs
+
+  immich-machine-learning-rknn:
+    extends: immich-machine-learning # the same volumes and container name
+    image: ghcr.io/immich-app/immich-machine-learning:v3.4.1-rknn
+    profiles: [rockchip]             # off with docker compose, unless chosen
+    devices: ["/dev/dri:/dev/dri"]
+    security_opt: [systempaths=unconfined, apparmor=unconfined]
+    networks:
+      default: { aliases: [immich-machine-learning] }
+    x-docker-apps:
+      variant:
+        of: immich-machine-learning
+        name: rockchip
+        when: chip:rockchip          # or a list: any of them
+```
+
+* **On install** the first variant whose `when` the host has is chosen, else the default one. The install dialog shows the service once, with a list of its variants.
+* **Later** choose another one in **Settings…** (or with `docker_apps.set_services`). Its container is made first, then takes the name and ports of the one that runs. When it doesn't start or isn't healthy, the one before it runs again. Folders and variables you added belong to one variant and don't move with the choice.
+* **Updates** keep the variant that runs, also when the host has changed. An app whose two services become variants of one keeps the one that is on. When a new package drops the variant that runs, the default one runs.
+* **Access to the host** (devices, security options) is asked only for the variant that runs. A variant that needs more asks for it when you choose it.
+* **The place of the service.** Services that depend on the default one wait for the variant, and reach it by the default one's name. `docker compose` on the host needs the `aliases` and `required: false` lines of the example for the same.
+* **Variables** with `service:` name the service of the variant they are for (`service: immich-machine-learning-rknn`); for all variants, list them.
+* **Limits.** The main service can't have variants yet. A variant that is written wrong stays off, and the log names the problem.
+
+The choice is kept in `compose.override.yaml` as compose profiles, like that of optional services. The conditions:
 
 | Condition | The Docker host has |
 | - | - |
@@ -254,7 +317,7 @@ Some images come in builds for a chip or a GPU (Frigate: `-rockchip`, `-tensorrt
 | `gpu:amd`, `gpu:intel` | a graphics card of that maker (`/sys/class/drm`), or `/dev/kfd` for AMD |
 | `gpu:rockchip` | a Rockchip NPU (`/dev/rknpu`) |
 
-The hardware is read once, in a short-lived helper container like the one for devices. The install dialog offers the variants with the one for the host chosen. The choice is kept in `compose.override.yaml` (`x-docker-apps: {variant: rockchip}`), so updates keep it; change it with **Image variant…** or `docker_apps.set_variant`.
+The hardware is read once, in a short-lived helper container like the one for devices.
 
 ### Jobs
 
@@ -298,8 +361,7 @@ The card shows each app with **Show in app launcher** turned on (in **Settings�
 | `docker_apps.update_services` | Update single services, also untracked ones |
 | `docker_apps.set_environment` | Change environment variables of one service (kept in `compose.override.yaml`) |
 | `docker_apps.set_volumes` | Set the folders and volumes of one service; the app's own ones must stay |
-| `docker_apps.set_services` | Turn optional services on or off (`services: {db: false}`), with `values` for the variables of services turned on |
-| `docker_apps.set_variant` | Run another image variant of an app |
+| `docker_apps.set_services` | Turn optional services on or off (`services: {db: false}`) and choose variants (`variants: {ml: rockchip}`), with `values` for the variables of services turned on. A variant that needs more access to the host needs `allow_host_access: true` |
 | `docker_apps.run_job` | Run a job now and wait for it (response); `timeout` in seconds overrides the app's |
 | `docker_apps.schedule_job` | Make the automation that runs a job on its schedule |
 | `docker_apps.skip_update` | Hide the update of untracked services until a newer version comes (skip a whole app with its update entity) |
@@ -307,7 +369,7 @@ The card shows each app with **Show in app launcher** turned on (in **Settings�
 | `docker_apps.container_start` / `_stop` / `_restart` | Control one container |
 | `docker_apps.prune` | One or more kinds in one call, one after another, volumes first: volumes of containers removed in the same call stay. When a later kind fails, the response has `error` (without a response the action fails). Remove stopped containers, dangling or unused images, unused volumes, networks or build cache. Stopped apps (compose projects) stay unless you choose `containers_apps`; their compose files stay, and store apps can be installed again. |
 | `docker_apps.check_updates` | Check for updates now (optionally refresh the repositories) |
-| `docker_apps.install` / `docker_apps.uninstall` | Install a store app (with `variant`, the jobs to `schedules`, and `ignore_requirements` to install without what is missing), or remove an app and the automations of its jobs |
+| `docker_apps.install` / `docker_apps.uninstall` | Install a store app (with `services`, `variants`, the jobs to `schedules`, and `ignore_requirements` to install without what is missing), or remove an app and the automations of its jobs |
 
 Read logs in a script:
 
