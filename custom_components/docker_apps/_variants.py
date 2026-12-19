@@ -20,6 +20,22 @@ GPU_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
 # devices that show a GPU or NPU without a PCI vendor
 DEVICE_HINTS = {"rknpu": "gpu:rockchip", "kfd": "gpu:amd", "nvidia0": "gpu:nvidia"}
 
+# What Docker hides from a container, but for /sys/firmware: the device tree with the
+# name of the chip is in it, and the helper container only reads.
+PROBE_MASKED_PATHS = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/sched_debug",
+    "/proc/scsi",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+    "/sys/devices/virtual/powercap",
+]
+
 # Run in a helper container (or read in Home Assistant's own when it is the host):
 # each line is name=value. /dev of the host is mounted at /host/dev.
 PROBE_SCRIPT = (

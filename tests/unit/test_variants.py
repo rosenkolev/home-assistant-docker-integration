@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from custom_components.docker_apps import apps as apps_module
 from custom_components.docker_apps._compose import (
     depends_on,
     load_model,
@@ -118,6 +119,31 @@ def test__hardware_facts():
 def test__probe_found_device():
     assert probe_found_device("dev=ttyUSB0\ndevice=yes")
     assert not probe_found_device("dev=ttyUSB0")
+
+
+async def test__the_helper_container_can_read_the_chip(manager, monkeypatch):  # noqa: F811
+    """Docker hides /sys/firmware, where the device tree is, unless it is told not to."""
+    created = []
+    create = manager.client.async_container_create
+
+    async def record(name, config):
+        created.append(config["HostConfig"])
+        return await create(name, config)
+
+    async def run(id, action):  # the script ends at once
+        manager.client._get(id)["State"] = "exited"
+
+    monkeypatch.setattr(manager.client, "async_container_create", record)
+    monkeypatch.setattr(manager.client, "async_container_action", run)
+    manager.client.add_image("home-assistant")
+    manager.self_inspect = {"Config": {"Image": "home-assistant"}}
+    manager.client.logs = "compatible=radxa,rock-5b-plus rockchip,rk3588\n"
+    assert {"chip:rockchip", "chip:rk3588"} <= await manager.async_hardware()
+    (host,) = created
+    assert "/proc/kcore" in host["MaskedPaths"]
+    assert not any(path.startswith("/sys/firmware") for path in host["MaskedPaths"])
+    assert not host.get("Privileged") and host["NetworkMode"] == "none"
+    assert not manager.client.containers  # removed again
 
 
 # --- the definition ---
@@ -352,6 +378,36 @@ async def test__one_that_does_not_start_is_undone(manager, monkeypatch):  # noqa
     assert all(c["State"] == "running" for c in manager.client.containers.values())
     assert (await rows(manager))["ml"]["variant"] == "default"
     assert manager.get("photos").store["access"] == []
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+async def test__a_variant_that_crashes_a_moment_later_is_undone(
+    manager,  # noqa: F811
+    monkeypatch,
+    restarts,
+):
+    """It is up at the first look; with a restart policy also at the second."""
+    manager._hardware = {"chip:rockchip"}
+    await install(manager, variants={"ml": "default"})
+    inspect = manager.client.async_container_inspect
+    crashed = set()
+
+    async def moment(_):
+        for id, c in manager.client.containers.items():
+            if c["Labels"]["com.docker.compose.service"] == "ml-rknn":
+                crashed.add(id)
+                if not restarts:
+                    c |= {"State": "exited", "Status": "Exited (3) 1 second ago"}
+
+    async def count(id):
+        return await inspect(id) | {"RestartCount": int(restarts and id in crashed)}
+
+    monkeypatch.setattr(apps_module.asyncio, "sleep", moment)
+    monkeypatch.setattr(manager.client, "async_container_inspect", count)
+    with pytest.raises(AppError, match="ml-rknn stopped"):
+        await switch(manager, variants={"ml": "rockchip"}, allow_host_access=True)
+
+    assert services_of(manager) == {"web": "photos-web-1", "ml": "photos_ml"}
 
 
 async def test__a_variant_that_stops_again_is_undone(manager, monkeypatch):  # noqa: F811

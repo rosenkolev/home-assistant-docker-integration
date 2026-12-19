@@ -88,6 +88,7 @@ from ._store import (
     safe_id,
 )
 from ._variants import (
+    PROBE_MASKED_PATHS,
     PROBE_SCRIPT,
     choose_variant,
     hardware_facts,
@@ -102,6 +103,8 @@ from .const import _LOGGER, DOMAIN
 STORAGE_VERSION = 1
 HISTORY_KEEP = 6
 HEALTH_TIMEOUT = 300
+# a service that crashes right after its start looks fine for a moment
+STEADY_TIME = 5
 # how long the running Home Assistant waits for the outcome of its own update
 SELF_UPDATE_WATCH = UP_TIMEOUT + 300
 META_DIR = ".docker-apps"
@@ -2166,7 +2169,11 @@ class AppManager:
                 "Cmd": [PROBE_SCRIPT],
                 "Env": [f"DEVICE={device}"] if device else [],
                 "Labels": {LABEL_HELPER: PROBE_HELPER},
-                "HostConfig": {"Binds": ["/dev:/host/dev:ro"], "NetworkMode": "none"},
+                "HostConfig": {
+                    "Binds": ["/dev:/host/dev:ro"],
+                    "NetworkMode": "none",
+                    "MaskedPaths": PROBE_MASKED_PATHS,
+                },
             },
         )
         try:
@@ -2571,6 +2578,22 @@ class AppManager:
                 raise AppError(f"not healthy in time: {', '.join(waiting)}")
 
             await asyncio.sleep(5)
+
+    async def _async_wait_steady(self, project: str, services: list[str]) -> None:
+        """Wait until these services, started just now, are healthy and stay up."""
+        await self._async_wait_healthy(project, services)
+        await asyncio.sleep(STEADY_TIME)
+        for raw in await self.engine.project_containers(project):
+            service = (raw.get("Labels") or {}).get(LABEL_SERVICE)
+            if service not in services:
+                continue
+
+            # its restart policy starts it again and again
+            inspect = await self.client.async_container_inspect(raw["Id"])
+            if inspect.get("RestartCount"):
+                raise AppError(f"{service} stopped right after its start")
+
+        await self._async_wait_healthy(project, services)
 
     async def _async_backup(
         self,
@@ -3064,7 +3087,7 @@ class AppManager:
             try:
                 await self._async_apply(app.key, model, data, pull=False)
                 if wait_for:
-                    await self._async_wait_healthy(model.project, wait_for)
+                    await self._async_wait_steady(model.project, wait_for)
             except (ComposeError, DockerError, AppError):
                 try:
                     if original is None:
